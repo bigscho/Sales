@@ -28,6 +28,10 @@ const SETTER_ALIASES: Record<string, string> = {
   "chris c": "Chris Carr",
   "chris carr": "Chris Carr",
   cc: "Chris Carr",
+  // Kai Johnson — "Jonson" typo auto-created a junk excludeFromLeaderboard row
+  // that absorbed his first booking (2026-11-30). "kj" has no substring match.
+  "kai jonson": "Kai Johnson",
+  kj: "Kai Johnson",
 };
 
 export function resolveSetterAlias(name: string | null): string | null {
