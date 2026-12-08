@@ -4,8 +4,10 @@ import { prisma } from "./db";
 // API and rolls them up into SetterDialDay rows (dials / conversations / time
 // spent dialing) keyed by TeamMember.trellusUserId.
 //
-// API notes (verified 2026-10-13):
+// API notes (verified 2026-10-13, request body still matches the team-key pull):
 // - POST https://rpt-2.trellus.ai/session-list-v6, Authorization: Bearer key.
+//   A 200 with only a handful of rows is a key that cannot see the team, not a
+//   bad window. Roster names are NOT this host — see trellus-roster.ts.
 // - Sessions carry `started_at` (epoch SECONDS) and belong to `resource_id`
 //   (= Trellus user). Page cap is 1000 rows and there is no cursor, so a day
 //   is pulled in 3 time windows; any window that comes back exactly full is
