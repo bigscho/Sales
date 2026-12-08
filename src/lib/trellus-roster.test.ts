@@ -55,11 +55,31 @@ test("bootstrap payloads yield user id, name, and email", () => {
   assert.equal(users.find((u) => u.id === "res_chris")?.name, "Chris Carr");
 });
 
+test("visible payload joins user_id_to_email onto seats that have no email field", () => {
+  const users = extractRosterUsers({
+    users: [
+      { user_id: "res_kai", user_name: "Kai Johnson" },
+      { user_id: "res_cal", user_name: "Cal McAuliffe", platform_email: "cal@grsfd.co" },
+    ],
+    user_id_to_email: {
+      res_kai: "kai@grsfd.co",
+      res_cal: "ignored-because-platform-email-wins@grsfd.co",
+    },
+  });
+  assert.equal(users.find((u) => u.id === "res_kai")?.email, "kai@grsfd.co");
+  assert.equal(users.find((u) => u.id === "res_cal")?.email, "cal@grsfd.co");
+});
+
 test("sync log unmapped ids parse, and other error text does not", () => {
   assert.deepEqual(
     parseUnmappedResourceIds('unmapped resource_ids: {"res_athan":12,"res_chris":3}'),
     { res_athan: 12, res_chris: 3 },
   );
+  assert.deepEqual(
+    parseUnmappedResourceIds('sessions=1838; unmapped resource_ids: {"res_kai":40}'),
+    { res_kai: 40 },
+  );
+  assert.deepEqual(parseUnmappedResourceIds("sessions=4"), {});
   assert.deepEqual(parseUnmappedResourceIds("Trellus session-list 500: boom"), {});
   assert.deepEqual(parseUnmappedResourceIds(null), {});
 });

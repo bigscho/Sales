@@ -126,6 +126,7 @@ id, calendarEventId (unique), reason, dismissedAt
 | `STRIPE_WEBHOOK_SECRET` | Stripe webhook signing secret (whsec_...) |
 | `STRIPE_SECRET_KEY` | Stripe secret key for API calls |
 | `FIREFLIES_API_KEY` | Comma-separated. Colin's key is a Fireflies TEAM ADMIN key — verified Aug 2026 that it returns transcripts org-wide (Matthew, Danielle, Will incl.), so new closers need NO key change, just a seat in the Fireflies workspace. Mark's key still in the list is harmless dead weight. |
+| `TRELLUS_API_KEY` | Team dialer key (same value as Railway GrassfedLite / the box `trellus.env`). Session list: `POST rpt-2.trellus.ai/session-list-v6` with Bearer. Roster: `GET ext.trellus.ai/visible` with `api_key`. A personal key returns 200 with a handful of sessions and the scoreboard hides bk/hr. |
 | `SLACK_*_WEBHOOK_URL` | Unused. The app no longer posts to Slack. Safe to delete `SLACK_WEBHOOK_URL`, `SLACK_CEO_WEBHOOK_URL`, `SLACK_SETTER_WEBHOOK_URL`, `SLACK_SHOWRATE_WEBHOOK_URL`, `SLACK_CLOSER_WEBHOOK_URL`, `SLACK_DATAVERIFICATION_WEBHOOK_URL`, `SLACK_NOSHOW_WEBHOOK_URL`. |
 | `RECONNECT_LIVE` | Reconnect sequence kill-switch: unset = full dry-run (bodies logged, no sends); "true" = live |
 | `RESEND_API_KEY` | Resend HTTP API key for reconnect emails (grsfd.co verified sending domain) |

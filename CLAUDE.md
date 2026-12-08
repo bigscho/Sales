@@ -147,6 +147,7 @@ Show-rate rep work surface at `/confirmations` (role: `show_rate_rep` + admin). 
 - GOOGLE_SERVICE_ACCOUNT_EMAIL + GOOGLE_SERVICE_ACCOUNT_KEY
 - STRIPE_WEBHOOK_SECRET + STRIPE_SECRET_KEY
 - FIREFLIES_API_KEY (comma-separated; Colin's is a team-admin key that sees ALL members' transcripts — covers Will/Matthew with no change)
+- TRELLUS_API_KEY — the team key (same value as Railway GrassfedLite `TRELLUS_API_KEY` / the box `trellus.env`), not a personal seat key. Session list is `POST https://rpt-2.trellus.ai/session-list-v6` with `Authorization: Bearer`. Roster names are `GET https://ext.trellus.ai/visible` with an `api_key` header. `api.trellus.ai/bootstrap` with Bearer returns 401 even for the working team key. A cron success whose log says `sessions=` in the single digits means this key cannot see the team. After replacing it, backfill with `GET /api/sync/trellus?date=YYYY-MM-DD&days=7`, walking backward from today to 2026-10-31 (max 7 days per request). Then set Kai Johnson's `TeamMember.trellusUserId` from the named unmapped seat on /team. Do not guess the id.
 - SESSION_SECRET (random string for JWT signing)
 - Slack incoming webhooks are unused (the app no longer posts to Slack). Safe to delete in Vercel: SLACK_WEBHOOK_URL, SLACK_CEO_WEBHOOK_URL, SLACK_SETTER_WEBHOOK_URL, SLACK_SHOWRATE_WEBHOOK_URL, SLACK_CLOSER_WEBHOOK_URL, SLACK_DATAVERIFICATION_WEBHOOK_URL, SLACK_NOSHOW_WEBHOOK_URL
 - RECONNECT_LIVE (unset/false = reconnect sequence full dry-run; "true" = real texts + Resend emails) — NOT YET SET
