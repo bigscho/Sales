@@ -1,14 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { resolveSetterAlias } from "@/lib/setter-aliases";
+import { normalizeBookedByName, resolveSetterAlias, setterNameForAutoCreate } from "@/lib/setter-aliases";
+import { loadSetterCandidates, resolveBookedByAttribution } from "@/lib/setter-match";
 
-// Diagnostic + backfill endpoint for the rebooking-setter-attribution bug.
+// Diagnostic + backfill endpoint for setter attribution mismatches.
 //
-// Before today, when a prospect rebooked through a different setter's Calendly link,
-// the webhook found the existing booking via email/name dedup but never overwrote
-// setterId — so credit stayed with the original setter. This endpoint re-fetches
-// the latest Calendly event for each booking, parses the "Booked by" string, and
-// reports / corrects any mismatches.
+// Re-fetches the latest Calendly event for each booking, parses "Booked by",
+// and compares it to setterId using the same ranker as the webhook
+// (resolveBookedByAttribution). A known alias that does not match a real
+// member is reported and not auto-created. Review the GET dry-run before
+// POST — applying a fix overwrites setterId, including a manual correction.
 //
 // GET  ?since=YYYY-MM-DD&limit=N   — dry-run, returns mismatches only
 // POST { bookingIds: string[] }    — apply fixes for specific bookings (audit-logged)
@@ -29,6 +30,9 @@ interface MismatchRow {
   currentSetterName: string | null;
   calendlySetterName: string;
   candidateSetterId: string | null;
+  // Set only when the typed name is not a known alias and matched nobody.
+  // Known aliases never mint a junk setter from this endpoint.
+  createName: string | null;
 }
 
 async function fetchCalendlyBookedBy(eventUuid: string, token: string): Promise<string | null> {
@@ -62,19 +66,25 @@ async function scanForMismatches(since: Date, limit: number): Promise<MismatchRo
   });
 
   const mismatches: MismatchRow[] = [];
+  const setters = await loadSetterCandidates();
   for (const b of bookings) {
     if (!b.calendarEventId) continue;
     const uuid = b.calendarEventId.replace(/^calendly_/, "");
-    const bookedByName = resolveSetterAlias(await fetchCalendlyBookedBy(uuid, token));
-    if (!bookedByName) continue;
+    const rawBookedBy = await fetchCalendlyBookedBy(uuid, token);
+    if (!rawBookedBy) continue;
 
+    const attributed = await resolveBookedByAttribution(rawBookedBy, { allowCreate: false, setters });
+    const createName = attributed.setterId ? null : setterNameForAutoCreate(rawBookedBy);
     const currentName = b.setter?.name || null;
-    const sameByName = currentName && currentName.toLowerCase().includes(bookedByName.toLowerCase());
-    if (sameByName) continue;
 
-    const candidate = await prisma.teamMember.findFirst({
-      where: { name: { contains: bookedByName, mode: "insensitive" }, role: "setter" },
-    });
+    if (attributed.setterId) {
+      if (attributed.setterId === b.setterId) continue;
+    } else if (createName) {
+      if (currentName && normalizeBookedByName(currentName) === normalizeBookedByName(createName)) continue;
+    } else if (!b.setterId) {
+      // Known alias, no matching member, booking already unattributed.
+      continue;
+    }
 
     mismatches.push({
       bookingId: b.id,
@@ -84,8 +94,9 @@ async function scanForMismatches(since: Date, limit: number): Promise<MismatchRo
       calendarEventId: b.calendarEventId,
       currentSetterId: b.setterId,
       currentSetterName: currentName,
-      calendlySetterName: bookedByName,
-      candidateSetterId: candidate?.id || null,
+      calendlySetterName: resolveSetterAlias(rawBookedBy) || rawBookedBy.trim(),
+      candidateSetterId: attributed.setterId,
+      createName,
     });
   }
 
@@ -99,8 +110,12 @@ async function applyFixes(rows: MismatchRow[]): Promise<{ fixed: number; skipped
   for (const row of rows) {
     let setterId = row.candidateSetterId;
     if (!setterId) {
+      if (!row.createName) {
+        skipped++;
+        continue;
+      }
       const newMember = await prisma.teamMember.create({
-        data: { name: row.calendlySetterName, role: "setter", excludeFromLeaderboard: true },
+        data: { name: row.createName, role: "setter", excludeFromLeaderboard: true },
       });
       setterId = newMember.id;
     }

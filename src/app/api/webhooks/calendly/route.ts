@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getWeekRange } from "@/lib/utils";
-import { matchCloserByName, isSelfSourcedViaIdentity, LEAD_SOURCE_FED, LEAD_SOURCE_SELF } from "@/lib/lead-source";
-import { resolveSetterAlias } from "@/lib/setter-aliases";
+import { isSelfSourcedViaIdentity, LEAD_SOURCE_FED, LEAD_SOURCE_SELF } from "@/lib/lead-source";
+import { resolveBookedByAttribution } from "@/lib/setter-match";
 import { isDemoEventType, isSharedDemoCalendarEmail, provisionalCloserFromHost } from "@/lib/demo-calendars";
 import { CLOSER_SOURCE_CALENDAR } from "@/lib/closer-from-transcript";
 
@@ -499,6 +499,8 @@ export async function POST(request: NextRequest) {
         return NextResponse.json({ received: true, action: "dismissed_skipped" });
       }
 
+      const rawBookedBy = setterFromDescription || tracking.utm_source || tracking.utm_campaign || null;
+
       const existing = await findExistingBooking();
       if (existing) {
         // === IMMUTABLE-HISTORY MODEL ===
@@ -520,13 +522,10 @@ export async function POST(request: NextRequest) {
 
         if (!isReschedule) {
           // Fill setter only if the row has none (never overwrite operator corrections
-          // on a mere duplicate delivery).
-          const dupSetterName = resolveSetterAlias(setterFromDescription || tracking.utm_source || tracking.utm_campaign || null);
-          if (!existing.setterId && dupSetterName) {
-            const setterMatch = await prisma.teamMember.findFirst({
-              where: { name: { contains: dupSetterName, mode: "insensitive" }, role: "setter" },
-            });
-            if (setterMatch) enrich.setterId = setterMatch.id;
+          // on a mere duplicate delivery). Do not mint a setter from a duplicate.
+          if (!existing.setterId && rawBookedBy?.trim()) {
+            const attributed = await resolveBookedByAttribution(rawBookedBy, { allowCreate: false });
+            if (attributed.setterId) enrich.setterId = attributed.setterId;
           }
           if (Object.keys(enrich).length > 0) {
             await prisma.booking.update({ where: { id: existing.id }, data: enrich });
@@ -541,28 +540,13 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ received: true, action: "replay_ignored", bookingId: replay.id });
         }
 
-        // Most-recent setter gets credit for the rebook (falls back to previous setter)
-        const incomingSetterName = resolveSetterAlias(setterFromDescription || tracking.utm_source || tracking.utm_campaign || null);
+        // Most-recent setter gets credit for the rebook (falls back to previous setter).
+        // Closers double as setters. A known alias that does not match a real member
+        // does not mint a junk row — credit stays with the previous setter.
         let successorSetterId: string | null = existing.setterId;
-        if (incomingSetterName) {
-          // Closers double as setters: a closer's name in "Booked by" on a rebook
-          // takes the setter credit like any setter. Never create a junk setter row.
-          const closerBookedBy = await matchCloserByName(incomingSetterName);
-          if (closerBookedBy) {
-            successorSetterId = closerBookedBy.id;
-          } else {
-            const setterMatch = await prisma.teamMember.findFirst({
-              where: { name: { contains: incomingSetterName, mode: "insensitive" }, role: "setter" },
-            });
-            if (setterMatch) {
-              successorSetterId = setterMatch.id;
-            } else {
-              const newMember = await prisma.teamMember.create({
-                data: { name: incomingSetterName, role: "setter", excludeFromLeaderboard: true },
-              });
-              successorSetterId = newMember.id;
-            }
-          }
+        if (rawBookedBy?.trim()) {
+          const attributed = await resolveBookedByAttribution(rawBookedBy, { allowCreate: true });
+          if (attributed.setterId) successorSetterId = attributed.setterId;
         }
 
         const { start, end } = getWeekRange(demoDate!);
@@ -700,40 +684,22 @@ export async function POST(request: NextRequest) {
       }
       const closerSource = closerId ? CLOSER_SOURCE_CALENDAR : null;
 
-      // Resolve setter — use contains matching to handle whitespace/special chars in Q&A answers
-      const setterName = resolveSetterAlias(setterFromDescription || tracking.utm_source || tracking.utm_campaign || null);
+      // "Booked by" naming a closer = the closer booked it themselves. On their
+      // own calendar that's a self-sourced deal (contract §4.6). Closers double
+      // as setters, so either way they take the setter credit (scoreboard
+      // activity) — commission still keys off leadSource, and setter PAY is
+      // role-gated, so this never pays them per-show. Known aliases never mint
+      // a junk setter row (a short "Cal" must not create or match "Calendly").
       let setterId: string | null = null;
       let leadSource = LEAD_SOURCE_FED;
-      if (setterName) {
-        // "Booked by" naming a closer = the closer booked it themselves. On their
-        // own calendar that's a self-sourced deal (contract §4.6). Closers double
-        // as setters, so either way they take the setter credit (scoreboard
-        // activity) — commission still keys off leadSource, and setter PAY is
-        // role-gated, so this never pays them per-show. No junk setter rows.
-        const closerBookedBy = await matchCloserByName(setterName);
-        if (closerBookedBy) {
-          setterId = closerBookedBy.id;
-          if (closerId && closerBookedBy.id === closerId) {
-            leadSource = LEAD_SOURCE_SELF;
-          }
-        } else {
-          const setter = await prisma.teamMember.findFirst({
-            where: { name: { contains: setterName, mode: "insensitive" }, role: "setter" },
-          });
-          setterId = setter?.id || null;
-
+      if (rawBookedBy?.trim()) {
+        const attributed = await resolveBookedByAttribution(rawBookedBy, { allowCreate: true });
+        setterId = attributed.setterId;
+        if (attributed.closerId && closerId && attributed.closerId === closerId) {
+          leadSource = LEAD_SOURCE_SELF;
+        } else if (isSelfSourcedViaIdentity(setterId, closerId)) {
           // Setter alias of the host closer (Ming = Matthew) → full-cycle self-sourced
-          if (isSelfSourcedViaIdentity(setterId, closerId)) {
-            leadSource = LEAD_SOURCE_SELF;
-          }
-
-          // Auto-create non-setter bookers (CEO, guests) as excluded from leaderboard
-          if (!setterId) {
-            const newMember = await prisma.teamMember.create({
-              data: { name: setterName, role: "setter", excludeFromLeaderboard: true },
-            });
-            setterId = newMember.id;
-          }
+          leadSource = LEAD_SOURCE_SELF;
         }
       }
 

@@ -18,7 +18,7 @@ const ATHAN: SuggestableMember = {
 };
 const CHRIS: SuggestableMember = {
   id: "setter-chris",
-  name: "Chris Carr",
+  name: "Chris Card",
   email: null,
   role: "setter",
   isActive: true,
@@ -43,7 +43,7 @@ test("bootstrap payloads yield user id, name, and email", () => {
     },
     directory: [
       { user_id: "res_athan", user_name: "Athan Pohlman", platform_email: "athan@grsfd.co" },
-      { resource_id: "res_chris", name: "Chris Carr" },
+      { resource_id: "res_chris", name: "Chris Card" },
     ],
     team: { id: "team_1", name: "Grassfed" },
   });
@@ -52,7 +52,7 @@ test("bootstrap payloads yield user id, name, and email", () => {
     ["res_admin", "res_athan", "res_chris"],
   );
   assert.equal(users.find((u) => u.id === "res_athan")?.email, "athan@grsfd.co");
-  assert.equal(users.find((u) => u.id === "res_chris")?.name, "Chris Carr");
+  assert.equal(users.find((u) => u.id === "res_chris")?.name, "Chris Card");
 });
 
 test("sync log unmapped ids parse, and other error text does not", () => {
