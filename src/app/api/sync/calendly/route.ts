@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getWeekRange } from "@/lib/utils";
-import { resolveSetterAlias } from "@/lib/setter-aliases";
+import { resolveBookedByAttribution } from "@/lib/setter-match";
 import { isDemoEventType, provisionalCloserFromHost } from "@/lib/demo-calendars";
 import { CLOSER_SOURCE_CALENDAR } from "@/lib/closer-from-transcript";
 
@@ -181,14 +181,12 @@ export async function POST() {
 
       if (!invitee) continue;
 
-      // Resolve setter from tracking UTM or Calendly description
+      // Resolve setter from tracking UTM. The poll does not auto-create setters.
       let setterId: string | null = null;
-      const setterName = resolveSetterAlias(invitee.tracking?.utm_source || invitee.tracking?.utm_campaign || null);
+      const setterName = invitee.tracking?.utm_source || invitee.tracking?.utm_campaign || null;
       if (setterName) {
-        const setter = await prisma.teamMember.findFirst({
-          where: { name: { equals: setterName, mode: "insensitive" }, role: "setter" },
-        });
-        setterId = setter?.id || null;
+        const attributed = await resolveBookedByAttribution(setterName, { allowCreate: false });
+        setterId = attributed.setterId;
       }
 
       // Resolve closer

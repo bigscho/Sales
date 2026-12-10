@@ -2,8 +2,8 @@ import { NextResponse } from "next/server";
 import * as crypto from "crypto";
 import { prisma } from "@/lib/db";
 import { getWeekRange } from "@/lib/utils";
-import { matchCloserByName, isSelfSourcedViaIdentity, LEAD_SOURCE_FED, LEAD_SOURCE_SELF } from "@/lib/lead-source";
-import { resolveSetterAlias } from "@/lib/setter-aliases";
+import { isSelfSourcedViaIdentity, LEAD_SOURCE_FED, LEAD_SOURCE_SELF } from "@/lib/lead-source";
+import { resolveBookedByAttribution } from "@/lib/setter-match";
 import {
   demoCalendarsForSync,
   eventBelongsToOtherDemoCalendar,
@@ -144,7 +144,8 @@ function isCalendlyEvent(event: GCalEvent): boolean {
 
 function parseSetterName(description: string): string | null {
   const match = description.match(/Booked by:\s*(.+)/i);
-  return match ? resolveSetterAlias(match[1].trim()) : null;
+  const value = match?.[1]?.trim();
+  return value || null;
 }
 
 // Pull the Calendly event-type label out of the description (first non-empty line after
@@ -216,10 +217,9 @@ function getEventStart(event: GCalEvent): Date | null {
 async function resolveRebookSetter(description: string, fallbackSetterId: string | null): Promise<string | null> {
   const incoming = parseSetterName(description);
   if (!incoming) return fallbackSetterId;
-  const setter = await prisma.teamMember.findFirst({
-    where: { name: { contains: incoming, mode: "insensitive" }, role: "setter" },
-  });
-  return setter?.id || fallbackSetterId;
+  // No auto-create on a rebook. A known alias that misses keeps the previous setter.
+  const attributed = await resolveBookedByAttribution(incoming, { allowCreate: false });
+  return attributed.setterId || fallbackSetterId;
 }
 
 type OldBookingForSplit = {
@@ -787,22 +787,15 @@ async function syncCalendar(
       let leadSource = LEAD_SOURCE_FED;
       const setterName = parseSetterName(description);
       if (setterName) {
-        const closerBookedBy = await matchCloserByName(setterName);
-        if (closerBookedBy) {
-          setterId = closerBookedBy.id;
-          if (closerId && closerBookedBy.id === closerId) {
-            leadSource = LEAD_SOURCE_SELF;
-          }
-        } else {
-          const setter = await prisma.teamMember.findFirst({
-            where: { name: { contains: setterName, mode: "insensitive" }, role: "setter" },
-          });
-          setterId = setter?.id || null;
-
+        // GCal sync does not auto-create setters. The webhook owns that, and a
+        // known alias must not mint a junk row from a calendar description.
+        const attributed = await resolveBookedByAttribution(setterName, { allowCreate: false });
+        setterId = attributed.setterId;
+        if (attributed.closerId && closerId && attributed.closerId === closerId) {
+          leadSource = LEAD_SOURCE_SELF;
+        } else if (isSelfSourcedViaIdentity(setterId, closerId)) {
           // Setter alias of the host closer (Ming = Matthew) → full-cycle self-sourced
-          if (isSelfSourcedViaIdentity(setterId, closerId)) {
-            leadSource = LEAD_SOURCE_SELF;
-          }
+          leadSource = LEAD_SOURCE_SELF;
         }
       }
 
