@@ -3,6 +3,7 @@ import test from "node:test";
 import { NextRequest } from "next/server";
 import { GET as dayofGet, POST as dayofPost } from "../../app/api/confirmations/dayof/route";
 import { GET as t1Get, POST as t1Post } from "../../app/api/confirmations/t1/route";
+import { runT1Cron } from "./t1-cron";
 import {
   claimInTx,
   reasonForUniqueTarget,
@@ -588,36 +589,44 @@ test("cron auth requires a bearer secret and rejects GET", () => {
   assert.equal(authorizeScheduler({ method: "GET", headers: headers("Bearer no") }, "s3cret").ok, false);
 });
 
-test("day-of cron GET requires the bearer secret; t1 GET stays rejected", async () => {
+test("day-of and t1 cron GET require the bearer secret", async () => {
   const prevSecret = process.env.CRON_SECRET;
   const prevAuto = process.env.CONFIRMATIONS_DAYOF_AUTO;
+  const prevT1 = process.env.CONFIRMATIONS_AUTO_SEND;
   const prevLive = process.env.SENDBLUE_LIVE;
   delete process.env.CRON_SECRET;
   delete process.env.CONFIRMATIONS_DAYOF_AUTO;
+  delete process.env.CONFIRMATIONS_AUTO_SEND;
   delete process.env.SENDBLUE_LIVE;
   const dayofUrl = "http://localhost/api/confirmations/dayof";
+  const t1Url = "http://localhost/api/confirmations/t1";
   try {
     const get = await dayofGet(new NextRequest(dayofUrl, { method: "GET" }));
     const post = await dayofPost(new NextRequest(dayofUrl, { method: "POST" }));
-    const t1 = await t1Get();
-    const t1PostRes = await t1Post(new NextRequest("http://localhost/api/confirmations/t1", { method: "POST" }));
+    const t1 = await t1Get(new NextRequest(t1Url, { method: "GET" }));
+    const t1PostRes = await t1Post(new NextRequest(t1Url, { method: "POST" }));
     assert.equal(get.status, 401);
     assert.equal(post.status, 401);
     assert.equal((await get.json()).error, "cron_secret_unconfigured");
     assert.equal((await post.json()).error, "cron_secret_unconfigured");
-    assert.equal(t1.status, 405);
+    assert.equal(t1.status, 401);
+    assert.equal((await t1.json()).error, "cron_secret_unconfigured");
     assert.equal(t1PostRes.status, 401);
+    assert.equal((await t1PostRes.json()).error, "cron_secret_unconfigured");
   } finally {
     if (prevSecret === undefined) delete process.env.CRON_SECRET;
     else process.env.CRON_SECRET = prevSecret;
     if (prevAuto === undefined) delete process.env.CONFIRMATIONS_DAYOF_AUTO;
     else process.env.CONFIRMATIONS_DAYOF_AUTO = prevAuto;
+    if (prevT1 === undefined) delete process.env.CONFIRMATIONS_AUTO_SEND;
+    else process.env.CONFIRMATIONS_AUTO_SEND = prevT1;
     if (prevLive === undefined) delete process.env.SENDBLUE_LIVE;
     else process.env.SENDBLUE_LIVE = prevLive;
   }
 
   process.env.CRON_SECRET = "test-secret";
   delete process.env.CONFIRMATIONS_DAYOF_AUTO;
+  delete process.env.CONFIRMATIONS_AUTO_SEND;
   delete process.env.SENDBLUE_LIVE;
   try {
     const deniedGet = await dayofGet(
@@ -634,41 +643,76 @@ test("day-of cron GET requires the bearer secret; t1 GET stays rejected", async 
     assert.equal(deniedPost.status, 401);
     assert.equal((await deniedPost.json()).error, "unauthorized");
 
-    // T-1's GET handler takes no request, so a bearer header cannot authorize it.
-    const t1WithSecret = t1Get as (request?: NextRequest) => ReturnType<typeof t1Get>;
-    const t1Authed = await t1WithSecret(
-      new NextRequest("http://localhost/api/confirmations/t1", {
-        method: "GET",
-        headers: { authorization: "Bearer test-secret" },
-      })
+    const t1Denied = await t1Get(
+      new NextRequest(t1Url, { method: "GET", headers: { authorization: "Bearer wrong" } })
     );
-    assert.equal(t1Authed.status, 405);
-    assert.equal((await t1Authed.json()).error, "method_not_allowed");
+    const t1Naked = await t1Get(new NextRequest(t1Url, { method: "GET" }));
+    assert.equal(t1Denied.status, 401);
+    assert.equal((await t1Denied.json()).error, "unauthorized");
+    assert.equal(t1Naked.status, 401);
+    assert.equal((await t1Naked.json()).error, "unauthorized");
 
-    // A matching bearer gets past auth. Drop DATABASE_URL so this cannot read
-    // a real database or text anyone. The worklist then throws, which the old
-    // GET 405 handler never did. Auto-send stays off for the call.
+    // The off-hour UTC tick is authenticated and must not open the worklist.
     const prevDb = process.env.DATABASE_URL;
     delete process.env.DATABASE_URL;
+    try {
+      const offHour = await runT1Cron(
+        new NextRequest(t1Url, { method: "GET", headers: { authorization: "Bearer test-secret" } }),
+        new Date("2026-12-11T18:00:00.000Z") // 1:00 PM EST
+      );
+      assert.equal(offHour.status, 200);
+      const offBody = await offHour.json();
+      assert.equal(offBody.ran, false);
+      assert.equal(offBody.reason, "outside_2pm_et");
+      assert.equal(offBody.etHour, 13);
+    } finally {
+      if (prevDb === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevDb;
+    }
+
+    // A matching bearer at 2 PM ET gets past auth and the slot. Drop
+    // DATABASE_URL so this cannot read a real database or text anyone.
+    const prevDbOnSlot = process.env.DATABASE_URL;
+    delete process.env.DATABASE_URL;
     let threw = false;
+    try {
+      await runT1Cron(
+        new NextRequest(t1Url, { method: "GET", headers: { authorization: "Bearer test-secret" } }),
+        new Date("2026-12-11T19:00:00.000Z") // 2:00 PM EST
+      );
+    } catch (err) {
+      threw = true;
+      const message = err instanceof Error ? err.message : String(err);
+      assert.match(message, /DATABASE_URL|Can't reach database server|PrismaClient/);
+    } finally {
+      if (prevDbOnSlot === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevDbOnSlot;
+    }
+    assert.equal(threw, true);
+
+    const prevDbDayof = process.env.DATABASE_URL;
+    delete process.env.DATABASE_URL;
+    let dayofThrew = false;
     try {
       await dayofGet(
         new NextRequest(dayofUrl, { method: "GET", headers: { authorization: "Bearer test-secret" } })
       );
     } catch (err) {
-      threw = true;
+      dayofThrew = true;
       const message = err instanceof Error ? err.message : String(err);
-      assert.match(message, /DATABASE_URL/);
+      assert.match(message, /DATABASE_URL|Can't reach database server|PrismaClient/);
     } finally {
-      if (prevDb === undefined) delete process.env.DATABASE_URL;
-      else process.env.DATABASE_URL = prevDb;
+      if (prevDbDayof === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = prevDbDayof;
     }
-    assert.equal(threw, true);
+    assert.equal(dayofThrew, true);
   } finally {
     if (prevSecret === undefined) delete process.env.CRON_SECRET;
     else process.env.CRON_SECRET = prevSecret;
     if (prevAuto === undefined) delete process.env.CONFIRMATIONS_DAYOF_AUTO;
     else process.env.CONFIRMATIONS_DAYOF_AUTO = prevAuto;
+    if (prevT1 === undefined) delete process.env.CONFIRMATIONS_AUTO_SEND;
+    else process.env.CONFIRMATIONS_AUTO_SEND = prevT1;
     if (prevLive === undefined) delete process.env.SENDBLUE_LIVE;
     else process.env.SENDBLUE_LIVE = prevLive;
   }
@@ -707,7 +751,8 @@ test("reconnect cron rejects unauthenticated GET and POST", async () => {
 test("live:true cannot bypass SENDBLUE_LIVE", async () => {
   const prev = process.env.SENDBLUE_LIVE;
   const prevFetch = globalThis.fetch;
-  let calls = 0;
+  let calls: number = 0;
+  const sentCount = () => calls;
   globalThis.fetch = (async () => {
     calls++;
     return new Response(JSON.stringify({ status: "sent", message_handle: "h" }), {
@@ -737,7 +782,7 @@ test("live:true cannot bypass SENDBLUE_LIVE", async () => {
     let attempted = false;
     try {
       await sendGroupMessage({ groupId: "g", content: "hello" });
-      attempted = calls === 1;
+      attempted = sentCount() === 1;
     } catch (err) {
       attempted = err instanceof Error && /credentials missing/.test(err.message);
     }

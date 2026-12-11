@@ -1,14 +1,14 @@
 // Confirmation copy + classification engine.
 //
-// The T-1 text leads with the setter-captured listing address/zips (so it's the
-// inbox preview), and its count language branches on what the setter gave us:
-//   - one address        -> "We have about {count} valid emails, and 500+..."
-//   - multiple addresses  -> "average of about {count} valid emails around each one..."
-//   - zip codes / area    -> no number: "There's a solid amount of valid emails..."
-// When the Calendly field is blank we fall back to the prospect's metro from our
-// DB, which reads as an area (no number, same reasoning as a zip).
+// A clean single Calendly property address still uses Colin's locked T-1
+// wording (2026-08-04): the address leads, then the frozen email count.
+// Anything else — missing, messy, ambiguous, multiple, zip, or a DB area
+// guess — does not name a property. The cron sends the generic fallback
+// instead of holding the row for a person to review.
 //
-// All copy here is Colin's locked wording (2026-08-04). Keep it exact.
+// The multiple / zip / area templates below stay available for renderT1.
+// The outbound T-1 body is chosen by t1MessageBody, which only uses the
+// single-address template for a clean single property.
 
 import { resolveProspectTz } from "./send-window";
 
@@ -111,6 +111,26 @@ export function usesCount(caseType: CaseType): boolean {
 const CTA =
   "Are there any other active listings/sales or zip codes you want us to do beforehand? We might as well — happy to do it.";
 const TAIL = "We can show you this more visually tomorrow.";
+const GENERIC_COUNT = "There's a solid amount of valid emails we can hit.";
+
+/**
+ * One street address, taken straight from Calendly, with a parse we trust.
+ * Multiple streets, zips, a city, a blank field, or an unsure parse are not
+ * this — those bookings get the generic fallback.
+ */
+export function isCleanSingleAddress(input: {
+  caseType: CaseType;
+  addressSource: AddressSource;
+  ambiguous: boolean;
+  addressVariable?: string | null;
+}): boolean {
+  return (
+    input.caseType === "single" &&
+    input.addressSource === "calendly" &&
+    !input.ambiguous &&
+    Boolean(input.addressVariable && input.addressVariable.trim())
+  );
+}
 
 export interface T1Args {
   caseType: CaseType;
@@ -135,11 +155,28 @@ export function renderT1({ caseType, addressVariable, count }: T1Args): string {
     case "zip":
     case "area":
     default:
-      countSentence = `There's a solid amount of valid emails we can hit.`;
+      countSentence = GENERIC_COUNT;
       break;
   }
 
   return `${lead} email counts are done. ${countSentence} ${TAIL} ${CTA}`;
+}
+
+/**
+ * T-1 text when we will not name a property. Same tail and ask as the
+ * address-specific text; the lead is "The property count is done" and the
+ * count sentence does not invent a number for an address we didn't parse.
+ */
+export function renderT1Generic(): string {
+  return `The property count is done. ${GENERIC_COUNT} ${TAIL} ${CTA}`;
+}
+
+/** Body the T-1 cron and the confirmations page actually send. */
+export function t1MessageBody(cls: ClassifiedInput, count: number | null): string {
+  if (isCleanSingleAddress(cls)) {
+    return renderT1({ caseType: "single", addressVariable: cls.addressVariable, count });
+  }
+  return renderT1Generic();
 }
 
 // === ORIGINATION (instant reply when the setter creates the group) ===

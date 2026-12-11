@@ -116,6 +116,24 @@ export function t1AutoEnabled(env: EnvLike = process.env): boolean {
   return env.CONFIRMATIONS_AUTO_SEND === "true";
 }
 
+/** 2:00 PM America/New_York. Vercel cron is UTC, so both 18:00 and 19:00 UTC are scheduled and only this hour runs. */
+export const T1_SEND_HOUR_ET = 14;
+
+/** Hour in America/New_York, 0–23. Midnight can be reported as 24. */
+export function easternHour(now: Date): number {
+  const h = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    hour: "numeric",
+    hourCycle: "h23",
+  }).format(now);
+  return parseInt(h, 10) % 24;
+}
+
+/** True during the 2 PM Eastern hour, both EST and EDT. */
+export function isT1ScheduleSlot(now: Date): boolean {
+  return easternHour(now) === T1_SEND_HOUR_ET;
+}
+
 /** Origination texts only when this is exactly "true". Default off. */
 export function originationTextingEnabled(env: EnvLike = process.env): boolean {
   return env.CONFIRMATIONS_ORIGINATION_LIVE === "true";
@@ -223,8 +241,8 @@ export function authorizeCron(
  * Scheduler auth that also allows GET. Vercel Cron calls GET and, when
  * CRON_SECRET is set, sends `Authorization: Bearer $CRON_SECRET`.
  * A link preview does not send that header. Missing secret fails closed.
- * Day-of and reconnect use this. T-1 still uses authorizeCron, so its GET
- * handler never sends.
+ * Day-of, T-1, and reconnect use this. A GET without the bearer secret
+ * does not send. HEAD stays rejected.
  */
 export function authorizeScheduler(
   request: { method?: string; headers: { get(name: string): string | null } },

@@ -2,10 +2,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { beginSend, finishSend, type SendRunPhase } from "@/lib/confirmations/send-run";
+import { isCleanSingleAddress } from "@/lib/confirmations/copy";
 import { SHARED_CALENDAR_LABEL, UNASSIGNED_CLOSER_LABEL } from "@/lib/unassigned-closer";
 
 // Confirmations — the show-rate rep's daily work surface.
-// T-1 tab: tomorrow's brand-new demos, call list + text QA merged into one row.
+// T-1 tab: tomorrow's brand-new demos. The 2 PM ET cron sends every
+// sendable row. A clean single address uses that address; anything else
+// already shows the generic fallback.
 // Day-of tab: today's testimonial sends (mostly automated by the morning cron).
 
 interface WorklistRow {
@@ -441,14 +444,9 @@ function Row({
               &ldquo;Again&rdquo; — day-of sent before
             </span>
           )}
-          {row.addressSource === "db_fallback" && (
+          {view === "t1" && !isCleanSingleAddress(row) && (
             <span className="px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-500 font-semibold">
-              Calendly blank → pulled from DB — double-check
-            </span>
-          )}
-          {row.ambiguous && (
-            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 font-semibold">
-              Parse unsure — check the address
+              Generic wording — no single property address
             </span>
           )}
           {noGroup && (

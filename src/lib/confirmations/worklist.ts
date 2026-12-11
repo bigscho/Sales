@@ -8,8 +8,8 @@ import { loadOptOutIndex, matchesOptOut, type OptOutIndex } from "./opt-out";
 import {
   classifyListingInput,
   frozenCount,
-  usesCount,
-  renderT1,
+  isCleanSingleAddress,
+  t1MessageBody,
   renderDayOf,
   firstNameOf,
   formatDemoTime,
@@ -374,8 +374,10 @@ export async function buildT1Worklist(): Promise<WorklistRow[]> {
 async function buildT1Row(b: BookingWithRels, optOuts: OptOutIndex): Promise<WorklistRow> {
   const fallbackArea = b.listingAddress ? null : await lookupFallbackArea(b.prospectEmail);
   const cls = classifyListingInput(b.listingAddress, fallbackArea);
-  const count = usesCount(cls.caseType) ? frozenCount(b.id) : null;
-  const body = renderT1({ caseType: cls.caseType, addressVariable: cls.addressVariable, count });
+  // The count is only spoken for one clean property. Other rows use the
+  // generic fallback, which does not invent a number.
+  const count = isCleanSingleAddress(cls) ? frozenCount(b.id) : null;
+  const body = t1MessageBody(cls, count);
 
   const groupId = await lookupGroup(b.id, b.prospectPhone);
   const send = await latestSend(b.id, "t1");
