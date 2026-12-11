@@ -5,6 +5,7 @@ import { isSelfSourcedViaIdentity, LEAD_SOURCE_FED, LEAD_SOURCE_SELF } from "@/l
 import { resolveBookedByAttribution } from "@/lib/setter-match";
 import { isDemoEventType, isSharedDemoCalendarEmail, provisionalCloserFromHost } from "@/lib/demo-calendars";
 import { CLOSER_SOURCE_CALENDAR } from "@/lib/closer-from-transcript";
+import { resolveCalendlyGoogleEventId } from "@/lib/calendly-google-event-id";
 
 // Calendly sends: invitee.created, invitee.canceled
 // GCal sync may have already created the booking with a different calendarEventId format.
@@ -156,6 +157,27 @@ export async function POST(request: NextRequest) {
       } catch {
         // API call failed, continue with what we have
       }
+    }
+
+    // Google sometimes creates the calendar event a few seconds after Calendly
+    // fires invitee.created, so the first read's external_id is null. Re-fetch
+    // the scheduled event briefly. A still-null id or a failed call does not
+    // fail the webhook — the booking is created either way and gcal can link later.
+    if (!googleEventId && calendlyToken && eventUri) {
+      googleEventId = await resolveCalendlyGoogleEventId({
+        initialExternalId: null,
+        eventUri,
+        tokenConfigured: true,
+        fetchEvent: async (uri) => {
+          const res = await fetch(uri, {
+            headers: { Authorization: `Bearer ${calendlyToken}` },
+          });
+          if (!res.ok) return { ok: false, externalId: null };
+          const data = await res.json();
+          const externalId = data?.resource?.calendar_event?.external_id;
+          return { ok: true, externalId: typeof externalId === "string" ? externalId : null };
+        },
+      });
     }
 
     // === RECONNECT SEQUENCE (closer books a 2nd call; event type name contains

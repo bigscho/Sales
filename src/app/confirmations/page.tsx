@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { beginSend, finishSend, type SendRunPhase } from "@/lib/confirmations/send-run";
+import { SHARED_CALENDAR_LABEL, UNASSIGNED_CLOSER_LABEL } from "@/lib/unassigned-closer";
 
 // Confirmations — the show-rate rep's daily work surface.
 // T-1 tab: tomorrow's brand-new demos, call list + text QA merged into one row.
@@ -398,7 +399,11 @@ function Row({
         <div className="font-semibold">{row.prospectName}</div>
         <div className="text-xs text-[var(--muted-foreground)] tabular-nums">
           {row.demoTimeLabel}
-          {row.closerName && <> · with <b>{row.closerName}</b></>}
+          {row.closerName ? (
+            <> · with <b>{row.closerName}</b></>
+          ) : (
+            <> · <b className="text-amber-800">{UNASSIGNED_CLOSER_LABEL}</b> · {SHARED_CALENDAR_LABEL}</>
+          )}
         </div>
         {row.prospectPhone && (
           <a href={`tel:${row.prospectPhone}`} className="text-xs text-[var(--teal)] hover:underline font-mono">

@@ -282,7 +282,7 @@ model SyncLog {
   id            String    @id @default(cuid())
   source        String    // stripe | gcal | airtable | fireflies
   syncType      String
-  status        String    // success | error
+  status        String    // success | partial | error
   recordsSynced Int       @default(0)
   errorMessage  String?
   startedAt     DateTime  @default(now())

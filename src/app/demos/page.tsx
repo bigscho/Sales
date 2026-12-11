@@ -10,6 +10,7 @@ import { formatCents } from "@/lib/utils";
 import { useSession } from "@/components/app-shell";
 import { CloserStatsPanel } from "@/components/closer-stats";
 import { closerReviewLabel } from "@/lib/closer-from-transcript";
+import { SHARED_CALENDAR_LABEL, UNASSIGNED_CLOSER_LABEL, closerDisplayLabel } from "@/lib/unassigned-closer";
 
 
 interface TeamMember { id: string; name: string; role: string }
@@ -408,6 +409,9 @@ export default function DemosPage() {
   const totalShowed = demos.filter((d) => d.status === "showed").length;
   const totalNoShow = demos.filter((d) => d.status === "no_show").length;
   const totalPending = demos.filter((d) => d.status === "pending").length;
+  const unassignedPending = demos
+    .filter((d) => !d.closer && d.status === "pending")
+    .sort((a, b) => new Date(a.booking.demoDate).getTime() - new Date(b.booking.demoDate).getTime());
 
   // Selected day data
   const selectedDemos = demosByDay[selectedDay] || [];
@@ -540,7 +544,14 @@ export default function DemosPage() {
                     return (
                       <div className="flex flex-col gap-1">
                         {isCloser ? (
-                          <span className="text-xs">{demo.closer?.name || "—"}</span>
+                          demo.closer?.name ? (
+                            <span className="text-xs">{demo.closer.name}</span>
+                          ) : (
+                            <span className="text-xs">
+                              <span className="font-semibold text-amber-800">{UNASSIGNED_CLOSER_LABEL}</span>
+                              <span className="block text-[10px] text-amber-700">{SHARED_CALENDAR_LABEL}</span>
+                            </span>
+                          )
                         ) : (
                           <select
                             value={creditedId}
@@ -552,9 +563,14 @@ export default function DemosPage() {
                             disabled={!!dayLock}
                             className={`border rounded px-2 py-1 text-xs ${dayLock ? "opacity-50 cursor-not-allowed" : ""}`}
                           >
-                            <option value="">—</option>
+                            <option value="">{UNASSIGNED_CLOSER_LABEL}</option>
                             {closers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                           </select>
+                        )}
+                        {!demo.closer && !isCloser && (
+                          <span className="text-[10px] font-medium text-amber-800" title="Shared calendar. Not credited until a recording names who ran the call.">
+                            {SHARED_CALENDAR_LABEL}
+                          </span>
                         )}
 
                         {reviewLabel && (
@@ -861,7 +877,7 @@ export default function DemosPage() {
                                           {new Date(d.booking.demoDate).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
                                         </span>
                                       </div>
-                                      <span className="text-[var(--muted-foreground)]/70">{d.closer?.name || ""}</span>
+                                      <span className="text-[var(--muted-foreground)]/70">{d.closer?.name || UNASSIGNED_CLOSER_LABEL}</span>
                                     </button>
                                   ))
                                 )}
@@ -953,6 +969,25 @@ export default function DemosPage() {
         </div>
         {!isCloser && <Button size="sm" variant="outline" onClick={() => setShowAddForm(!showAddForm)}>+ Add Demo</Button>}
       </div>
+
+      {unassignedPending.length > 0 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+          <p className="font-semibold">{UNASSIGNED_CLOSER_LABEL} · {SHARED_CALENDAR_LABEL}</p>
+          <p className="text-xs mt-0.5 text-amber-900">
+            These demos are on a shared calendar and have no closer yet. They are not credited to Colin or Matthew until a recording names who ran the call.
+          </p>
+          <ul className="mt-2 space-y-1">
+            {unassignedPending.map((d) => (
+              <li key={d.id}>
+                <span className="font-medium">{d.booking.prospectName}</span>
+                {" · "}
+                {DAY_NAMES[getDayOfWeek(d.booking.demoDate)]}{" "}
+                {new Date(d.booking.demoDate).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {showAddForm && (
         <Card>
@@ -1058,6 +1093,11 @@ export default function DemosPage() {
                         <span className="text-[var(--muted-foreground)]/70 ml-1">
                           {new Date(demo.booking.demoDate).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })}
                         </span>
+                        {!demo.closer && (
+                          <span className="ml-1 font-semibold text-amber-800" title={closerDisplayLabel(null)}>
+                            · shared
+                          </span>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -1258,7 +1298,7 @@ export default function DemosPage() {
                           </span>
                         </div>
                         <div className="flex items-center justify-between text-[var(--muted-foreground)]">
-                          <span>{d.booking.setter?.name || "—"} → {d.closer?.name || "TBD"}</span>
+                          <span>{d.booking.setter?.name || "—"} → {closerDisplayLabel(d.closer?.name)}</span>
                           <span className="font-medium text-[var(--muted-foreground)]">
                             {DAY_NAMES[getDayOfWeek(d.booking.demoDate)]}{" "}
                             {new Date(d.booking.demoDate).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })}
