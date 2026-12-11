@@ -10,7 +10,10 @@ interface SetterScore {
   id: string;
   name: string;
   tier: number;
-  activity: { newBookings: number };
+  // gcals = accepted GCal invites among this period's new bookings (same
+  // cohort as newBookings — the gcal/hr numerator). Optional so older
+  // callers still render.
+  activity: { newBookings: number; gcals?: number };
   results: { shows: number; noShows: number; pending: number; cancelled: number; showRate: number };
   // GCal invite acceptance (prospect RSVP) — optional so older callers still render.
   invites?: { accepted: number; declined: number; captured: number };
@@ -31,7 +34,7 @@ interface SetterScore {
 interface SetterLeaderboardsProps {
   scoreboard: SetterScore[];
   unattributed: {
-    activity: { newBookings: number };
+    activity: { newBookings: number; gcals?: number };
     results: { shows: number; noShows: number; pending: number; cancelled: number; showRate: number };
     invites?: { accepted: number; declined: number; captured: number };
     pendingTotal: number;
@@ -158,6 +161,45 @@ function StatBar({ value, max, color }: { value: number; max: number; color: str
   );
 }
 
+// Paired Book + GCal bars for one New-Bookings row, mirroring the right
+// board's stacked labeled-bar pattern. Both bars share maxActivity so the
+// green GCal bar reads as "this much of the bookings above is locked in"
+// (accepted invites are a subset of the period's new bookings).
+function BookAndGcalBars({
+  activity,
+  maxActivity,
+  bookColor = "bg-blue-500",
+}: {
+  activity: { newBookings: number; gcals?: number };
+  maxActivity: number;
+  bookColor?: string;
+}) {
+  const gcals = activity.gcals ?? 0;
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center gap-2">
+        <span className="text-[10px] font-medium text-[var(--muted-foreground)] w-11 flex-shrink-0">Book</span>
+        <div className="flex-1">
+          <StatBar value={activity.newBookings} max={maxActivity} color={bookColor} />
+        </div>
+        <span className="w-8 text-right text-sm font-semibold tabular-nums flex-shrink-0">{activity.newBookings}</span>
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="text-[10px] font-medium text-[var(--muted-foreground)] w-11 flex-shrink-0">GCal</span>
+        <div className="flex-1">
+          <StatBar value={gcals} max={maxActivity} color="bg-green-500" />
+        </div>
+        <span
+          className="w-8 text-right text-xs font-semibold text-[var(--muted-foreground)] tabular-nums flex-shrink-0"
+          title="Bookings this period whose GCal invite the prospect accepted"
+        >
+          {gcals}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function SetterLeaderboards({ scoreboard, unattributed, dimLabel = "This Week" }: SetterLeaderboardsProps) {
   const activityRanked = [...scoreboard].sort((a, b) => b.activity.newBookings - a.activity.newBookings);
   const resultsRanked = [...scoreboard].sort((a, b) => b.results.shows - a.results.shows);
@@ -172,7 +214,9 @@ export function SetterLeaderboards({ scoreboard, unattributed, dimLabel = "This 
       <Card>
         <CardHeader className="pb-3">
           <CardTitle className="text-lg">New Bookings</CardTitle>
-          <p className="text-xs text-[var(--muted-foreground)]">Ranked by bookings created {dimLabel.toLowerCase()}</p>
+          <p className="text-xs text-[var(--muted-foreground)]">
+            Ranked by bookings created {dimLabel.toLowerCase()} · GCal bar = those invites accepted
+          </p>
         </CardHeader>
         <CardContent className="space-y-3">
           {activityRanked.map((setter, idx) => (
@@ -191,10 +235,7 @@ export function SetterLeaderboards({ scoreboard, unattributed, dimLabel = "This 
                 </span>
               </div>
               <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="text-sm font-semibold">{setter.activity.newBookings}</span>
-                </div>
-                <StatBar value={setter.activity.newBookings} max={maxActivity} color="bg-blue-500" />
+                <BookAndGcalBars activity={setter.activity} maxActivity={maxActivity} />
                 <DialerStatLine dialer={setter.dialer} leadTimeDays={setter.leadTimeDays} />
               </div>
             </div>
@@ -206,10 +247,7 @@ export function SetterLeaderboards({ scoreboard, unattributed, dimLabel = "This 
                 <p className="font-bold text-sm text-[var(--muted-foreground)]">Inbound/<wbr />Referrals</p>
               </div>
               <div className="flex-1">
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="text-sm font-semibold">{unattributed.activity.newBookings}</span>
-                </div>
-                <StatBar value={unattributed.activity.newBookings} max={maxActivity} color="bg-yellow-400" />
+                <BookAndGcalBars activity={unattributed.activity} maxActivity={maxActivity} bookColor="bg-yellow-400" />
               </div>
             </div>
           )}

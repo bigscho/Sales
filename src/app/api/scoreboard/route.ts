@@ -545,7 +545,9 @@ export async function GET(request: NextRequest) {
       name: s.name,
       tier: s.tier,
       creditBalance: s.creditBalance || 0,
-      activity: { newBookings: activity },
+      // gcals = accepted GCal invites within this same New-Bookings cohort
+      // (the gcal/hr numerator, surfaced raw for the leaderboard's GCal bar).
+      activity: { newBookings: activity, gcals: acceptedActivityBySetterId[s.id] || 0 },
       results: {
         ...results,
         showRate: computeShowRate(results.shows, results.noShows, results.cancelled),
@@ -569,7 +571,7 @@ export async function GET(request: NextRequest) {
     closerBoard,
     unattributedCashCents,
     teamTotals: {
-      activity: { newBookings: activityTotal, asBooked: asBookedTotal },
+      activity: { newBookings: activityTotal, asBooked: asBookedTotal, gcals: acceptedActivityTotal },
       results: { ...resultsTotal, showRate: teamShowRate },
       invites: invitesTotal,
       pendingTotal: pendingTotalAll,
@@ -587,7 +589,7 @@ export async function GET(request: NextRequest) {
       },
     },
     unattributed: {
-      activity: { newBookings: unattributedActivity },
+      activity: { newBookings: unattributedActivity, gcals: acceptedActivityBySetterId["unattributed"] || 0 },
       results: {
         ...unattributedResults,
         showRate: computeShowRate(unattributedResults.shows, unattributedResults.noShows, unattributedResults.cancelled),

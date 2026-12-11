@@ -169,7 +169,7 @@ Slack posting routes and their crons are gone (`/api/slack`, `/api/slack/daily`,
 | `/api/team` | GET, POST, PATCH | Team member CRUD (name, role, tier, slackUserId) |
 | `/api/weeks` | GET, POST | Week management, auto-creates current + future weeks |
 | `/api/kpis` | GET | Weekly KPI calculations |
-| `/api/scoreboard` | GET | Setter scoreboard with weekly + all-time stats; closer board. `?closerId=X` → drill-down: the raw demos + closed-won deals behind that closer's board numbers (same dateFilter as the board so detail cannot drift), tallies recomputed from the listed rows, no cash |
+| `/api/scoreboard` | GET | Setter scoreboard with weekly + all-time stats; closer board. `?closerId=X` → drill-down: the raw demos + closed-won deals behind that closer's board numbers (same dateFilter as the board so detail cannot drift), tallies recomputed from the listed rows, no cash. `activity.gcals` (per-setter, teamTotals, unattributed, Dec 2026) = accepted GCal invites among the period's New-Bookings cohort (the gcal/hr numerator) — rendered as the green GCal bar under each Book bar on the New Bookings leaderboard |
 | `/api/economics` | GET | Admin sales economics. `?granularity=weekly\|monthly\|all_time` → period series (cohort per-X metrics + landed cash); `?detail=true&start&end` → receipts: per-setter cohort economics, every demo row, every landed payment with counted/excluded verdict |
 | `/api/expenses` | GET, POST, DELETE | Expense tracking |
 | `/api/payroll` | GET, POST | Payroll generation |

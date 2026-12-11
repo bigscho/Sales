@@ -92,7 +92,7 @@ interface SetterScore {
   id: string;
   name: string;
   tier: number;
-  activity: { newBookings: number };
+  activity: { newBookings: number; gcals?: number };
   results: { shows: number; noShows: number; pending: number; cancelled: number; showRate: number };
   invites?: { accepted: number; declined: number; captured: number };
   pendingTotal: number;
@@ -112,7 +112,7 @@ interface ScoreboardData {
   closerBoard: CloserScore[];
   unattributedCashCents: number;
   teamTotals: {
-    activity: { newBookings: number; asBooked?: number };
+    activity: { newBookings: number; asBooked?: number; gcals?: number };
     results: { shows: number; noShows: number; pending: number; cancelled: number; showRate: number };
     pendingTotal: number;
     dialer?: {
@@ -129,7 +129,7 @@ interface ScoreboardData {
     };
   };
   unattributed: {
-    activity: { newBookings: number };
+    activity: { newBookings: number; gcals?: number };
     results: { shows: number; noShows: number; pending: number; cancelled: number; showRate: number };
     invites?: { accepted: number; declined: number; captured: number };
     pendingTotal: number;
