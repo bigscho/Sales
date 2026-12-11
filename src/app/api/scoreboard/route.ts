@@ -4,6 +4,7 @@ import { type TimeDimension, getDateRange } from "@/lib/time-range";
 import { getWeekRange, computeShowRate } from "@/lib/utils";
 import { loadDealMeta, isCommissionable, commissionExclusionReason } from "@/lib/payroll";
 import { newBookingActivityWhere } from "@/lib/booking-activity";
+import { buildCloserBoard, UNASSIGNED_CLOSER_ID, UNASSIGNED_CLOSER_LABEL } from "@/lib/unassigned-closer";
 
 // ET calendar day (YYYY-MM-DD) an instant falls on — used to translate the
 // board's datetime range into SetterDialDay's date keys (ET-day convention,
@@ -78,6 +79,75 @@ export async function GET(request: NextRequest) {
   // can never drift from the aggregate. Tallies are recomputed from the listed
   // rows — the drill-down IS the audit trail. No cash anywhere (team-visible).
   const detailCloserId = request.nextUrl.searchParams.get("closerId");
+  if (detailCloserId === UNASSIGNED_CLOSER_ID) {
+    // Shared-calendar demos (closerId null). Listed so closers see them before
+    // the call. Closes and cash stay empty — credit is set by the recording.
+    const demos = await prisma.demo.findMany({
+      where: {
+        closerId: null,
+        ...(dateFilter ? { booking: { demoDate: dateFilter } } : {}),
+      },
+      include: {
+        booking: {
+          select: {
+            prospectName: true,
+            demoDate: true,
+            leadSource: true,
+            setter: { select: { name: true } },
+          },
+        },
+      },
+      orderBy: { booking: { demoDate: "asc" } },
+    });
+
+    const t = { shows: 0, noShows: 0, pending: 0, cancelled: 0, rescheduled: 0 };
+    const demoRows = demos.map((d) => {
+      if (d.status === "showed") t.shows++;
+      else if (d.status === "no_show") t.noShows++;
+      else if (d.status === "pending") t.pending++;
+      else if (d.status === "cancelled") t.cancelled++;
+      else if (d.status === "rescheduled") t.rescheduled++;
+      const countsAs =
+        d.status === "showed" || d.status === "no_show" || d.status === "cancelled"
+          ? "show-rate denominator"
+          : d.status === "pending"
+          ? "demo count only (still TBD)"
+          : "not counted (moved/frozen)";
+      return {
+        id: d.id,
+        demoDate: d.booking.demoDate,
+        prospectName: d.booking.prospectName,
+        setterName: d.booking.setter?.name || "—",
+        leadSource: d.booking.leadSource,
+        status: d.status,
+        countsAs,
+      };
+    });
+
+    const activeClosers = await prisma.teamMember.findMany({
+      where: { role: "closer", isActive: true },
+      select: { id: true, name: true },
+      orderBy: { name: "asc" },
+    });
+
+    return NextResponse.json({
+      closer: { id: UNASSIGNED_CLOSER_ID, name: UNASSIGNED_CLOSER_LABEL, sharedCalendar: true },
+      range: dateRange ? { start: dateRange.start, end: dateRange.end } : null,
+      dimension,
+      demos: demoRows,
+      closes: [],
+      cash: { payments: [], refunds: [], totalCents: 0 },
+      activeClosers,
+      tallies: {
+        demos: t.shows + t.noShows + t.pending + t.cancelled,
+        ...t,
+        showRate: computeShowRate(t.shows, t.noShows, t.cancelled),
+        closes: 0,
+        closeRate: 0,
+      },
+    });
+  }
+
   if (detailCloserId) {
     const closer = await prisma.teamMember.findUnique({ where: { id: detailCloserId } });
     if (!closer) return NextResponse.json({ error: "Unknown closer" }, { status: 404 });
@@ -425,24 +495,16 @@ export async function GET(request: NextRequest) {
   );
 
   // === CLOSER BOARD: whole team sees closer activity — demos run, show rate
-  // on THEIR calendar, closes, close rate. Deliberately no cash (sales money
-  // is upfront-only and lives on admin views / each closer's own My Numbers).
+  // on THEIR calendar, closes, close rate. Shared-calendar demos (closerId
+  // null) are included as an Unassigned row so they show up before the call.
+  // They are not folded into Colin or Matthew. Closes and cash below still
+  // require a real closerId.
   const closerDemos = await prisma.demo.findMany({
     where: {
-      closerId: { not: null },
       ...(dateFilter ? { booking: { demoDate: dateFilter } } : {}),
     },
     select: { closerId: true, status: true },
   });
-  const closerAgg: Record<string, { shows: number; noShows: number; pending: number; cancelled: number }> = {};
-  for (const d of closerDemos) {
-    const cid = d.closerId!;
-    if (!closerAgg[cid]) closerAgg[cid] = { shows: 0, noShows: 0, pending: 0, cancelled: 0 };
-    if (d.status === "showed") closerAgg[cid].shows++;
-    else if (d.status === "no_show") closerAgg[cid].noShows++;
-    else if (d.status === "pending") closerAgg[cid].pending++;
-    else if (d.status === "cancelled") closerAgg[cid].cancelled++;
-  }
   const closerDeals = await prisma.deal.findMany({
     where: {
       status: "closed_won",
@@ -496,22 +558,12 @@ export async function GET(request: NextRequest) {
     else unattributedCashCents -= p.refundedCents;
   }
 
-  const closerBoard = closers
-    .map((c) => {
-      const r = closerAgg[c.id] || { shows: 0, noShows: 0, pending: 0, cancelled: 0 };
-      const closes = closesByCloser[c.id] || 0;
-      return {
-        id: c.id,
-        name: c.name,
-        demos: r.shows + r.noShows + r.pending + r.cancelled,
-        ...r,
-        showRate: computeShowRate(r.shows, r.noShows, r.cancelled),
-        closes,
-        closeRate: r.shows > 0 ? closes / r.shows : 0,
-        cashCents: cashByCloser[c.id] || 0,
-      };
-    })
-    .filter((c) => c.demos > 0 || c.closes > 0 || c.cashCents !== 0);
+  const closerBoard = buildCloserBoard({
+    closers,
+    demos: closerDemos,
+    closesByCloser,
+    cashByCloser,
+  });
 
   // Minimum recorded dial-hours before a per-hour rate is trustworthy. Below
   // this, the Trellus feed is absent or only partially synced for the period, so

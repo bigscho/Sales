@@ -11,6 +11,12 @@ import {
   type DemoCalendarSync,
 } from "@/lib/demo-calendars";
 import { CLOSER_SOURCE_CALENDAR } from "@/lib/closer-from-transcript";
+import {
+  gcalSyncLogUpdate,
+  gcalSyncSucceeded,
+  isCalendarNotSharedStatus,
+  type CalendarNotShared,
+} from "@/lib/gcal-sync-status";
 
 // Google Calendar sync via service account
 // Reads Calendly-booked events from the active closers' calendars,
@@ -22,8 +28,9 @@ import { CLOSER_SOURCE_CALENDAR } from "@/lib/closer-from-transcript";
 // calendars 404 on every poll once the account is gone.
 // Shared calendars (admin, cold email) are polled so their bookings are
 // ingested, but they do not provisional-credit a closer. A 403/404 means the
-// calendar is not shared with the service account yet; that skip does not fail
-// the rest of the poll.
+// calendar is not shared with the service account yet; that skip is recorded
+// on SyncLog (partial when other calendars still sync) and does not abort
+// the calendars that are readable.
 const CALENDARS: DemoCalendarSync[] = demoCalendarsForSync();
 
 const SCOPES = "https://www.googleapis.com/auth/calendar.readonly";
@@ -326,7 +333,7 @@ async function supersedeAndCreate(opts: {
 async function syncCalendar(
   calendar: DemoCalendarSync,
   accessToken: string
-): Promise<{ new: number; updated: number; canceled: number; scanned: number; errors: string[]; skippedNotShared: string | null }> {
+): Promise<{ new: number; updated: number; canceled: number; scanned: number; errors: string[]; skippedNotShared: CalendarNotShared | null }> {
   const calendarEmail = calendar.email;
   // idSuffix is only the composite-id key. Attribution uses provisionalCloserName.
   const closerName = calendar.idSuffix;
@@ -336,7 +343,7 @@ async function syncCalendar(
     canceled: 0,
     scanned: 0,
     errors: [] as string[],
-    skippedNotShared: null as string | null,
+    skippedNotShared: null as CalendarNotShared | null,
   };
 
   const now = new Date();
@@ -365,8 +372,8 @@ async function syncCalendar(
     });
 
     if (!res.ok) {
-      if (res.status === 403 || res.status === 404) {
-        results.skippedNotShared = calendarEmail;
+      if (isCalendarNotSharedStatus(res.status)) {
+        results.skippedNotShared = { email: calendarEmail, httpStatus: res.status };
         return results;
       }
       const text = await res.text();
@@ -933,7 +940,7 @@ export async function POST() {
     data: { source: "gcal", syncType: "calendar_poll", status: "success", startedAt: new Date() },
   });
 
-  const totals = { new: 0, updated: 0, canceled: 0, scanned: 0, errors: [] as string[], skippedCalendars: [] as string[] };
+  const totals = { new: 0, updated: 0, canceled: 0, scanned: 0, errors: [] as string[], skippedCalendars: [] as CalendarNotShared[] };
 
   try {
     const accessToken = await getAccessToken(clientEmail, privateKey);
@@ -948,12 +955,18 @@ export async function POST() {
       if (result.skippedNotShared) totals.skippedCalendars.push(result.skippedNotShared);
     }
 
+    const syncStatus = gcalSyncLogUpdate({
+      errors: totals.errors,
+      skippedNotShared: totals.skippedCalendars,
+      calendarsAttempted: CALENDARS.length,
+    });
+
     await prisma.syncLog.update({
       where: { id: syncLog.id },
       data: {
         recordsSynced: totals.new + totals.updated + totals.canceled,
-        status: totals.errors.length > 0 ? "error" : "success",
-        errorMessage: totals.errors.length > 0 ? totals.errors.join("; ").slice(0, 500) : null,
+        status: syncStatus.status,
+        errorMessage: syncStatus.errorMessage,
         completedAt: new Date(),
       },
     });
@@ -978,11 +991,26 @@ export async function POST() {
     return NextResponse.json({ error: String(e) }, { status: 500 });
   }
 
+  const syncStatus = gcalSyncLogUpdate({
+    errors: totals.errors,
+    skippedNotShared: totals.skippedCalendars,
+    calendarsAttempted: CALENDARS.length,
+  });
+  const skipNote = totals.skippedCalendars.length
+    ? ` Skipped not-shared: ${totals.skippedCalendars.map((s) => `${s.email} HTTP ${s.httpStatus}`).join(", ")}.`
+    : "";
+
   return NextResponse.json({
-    success: true,
-    message: `GCal sync: ${totals.new} new, ${totals.updated} rescheduled, ${totals.canceled} canceled (${totals.scanned} Calendly events scanned)`,
+    success: gcalSyncSucceeded({
+      status: syncStatus.status,
+      skippedCount: totals.skippedCalendars.length,
+      calendarsAttempted: CALENDARS.length,
+    }),
+    status: syncStatus.status,
+    message: `GCal sync: ${totals.new} new, ${totals.updated} rescheduled, ${totals.canceled} canceled (${totals.scanned} Calendly events scanned).${skipNote}`,
     totals,
     calendars: CALENDARS.map((c) => c.email),
     skippedCalendars: totals.skippedCalendars,
+    error: syncStatus.errorMessage,
   });
 }

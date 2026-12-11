@@ -133,7 +133,9 @@ export default function SettingsPage() {
                   <tr key={log.id} className="border-b last:border-0">
                     <td className="p-2 capitalize">{log.source}</td>
                     <td className="p-2">
-                      <span className={`text-xs font-medium ${log.status === "success" ? "text-green-600" : "text-red-600"}`}>
+                      <span className={`text-xs font-medium ${
+                        log.status === "success" ? "text-green-600" : log.status === "partial" ? "text-amber-600" : "text-red-600"
+                      }`}>
                         {log.status}
                       </span>
                     </td>
@@ -141,7 +143,7 @@ export default function SettingsPage() {
                     <td className="p-2 text-xs text-[var(--muted-foreground)]">
                       {new Date(log.startedAt).toLocaleString()}
                     </td>
-                    <td className="p-2 text-xs text-red-500">{log.errorMessage || "—"}</td>
+                    <td className={`p-2 text-xs ${log.status === "partial" ? "text-amber-700" : "text-red-500"}`}>{log.errorMessage || "—"}</td>
                   </tr>
                 ))}
               </tbody>

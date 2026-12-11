@@ -10,10 +10,13 @@ import { formatPercent, formatDateShort, formatCents, computeShowRate } from "@/
 import { showRateColor, closeRateColor } from "@/lib/perf-color";
 import { SetterLeaderboards } from "@/components/dashboard/setter-leaderboards";
 import { useSession } from "@/components/app-shell";
+import { ADMIN_CALENDAR_EMAIL, COLD_EMAIL_CALENDAR_EMAIL } from "@/lib/demo-calendars";
+import { SHARED_CALENDAR_LABEL, UNASSIGNED_CLOSER_ID } from "@/lib/unassigned-closer";
 
 interface CloserScore {
   id: string;
   name: string;
+  sharedCalendar?: boolean;
   demos: number;
   shows: number;
   noShows: number;
@@ -66,7 +69,7 @@ interface CloserDetailRefund {
 }
 
 interface CloserDetail {
-  closer: { id: string; name: string };
+  closer: { id: string; name: string; sharedCalendar?: boolean };
   demos: CloserDetailDemo[];
   closes: CloserDetailClose[];
   cash: {
@@ -367,7 +370,7 @@ export default function ScoreboardPage() {
             <CardContent className="pt-4 pb-3 px-4">
               <p className="text-xs text-[var(--muted-foreground)] uppercase tracking-wide">Demos Booked</p>
               <p className="text-3xl font-bold tracking-tight text-[var(--teal)] mt-1">{closerTotals.demos}</p>
-              <p className="text-xs text-[var(--muted-foreground)]">on closer calendars {dimLabel.toLowerCase()}</p>
+              <p className="text-xs text-[var(--muted-foreground)]">personal and shared calendars {dimLabel.toLowerCase()}</p>
             </CardContent>
           </Card>
           <Card>
@@ -383,7 +386,7 @@ export default function ScoreboardPage() {
               <p className={`text-3xl font-bold tracking-tight mt-1 ${closerRateDenom > 0 ? showRateColor(computeShowRate(closerTotals.shows, closerTotals.noShows, closerTotals.cancelled)) : "text-[var(--muted-foreground)]"}`}>
                 {closerRateDenom > 0 ? formatPercent(computeShowRate(closerTotals.shows, closerTotals.noShows, closerTotals.cancelled)) : "—"}
               </p>
-              <p className="text-xs text-[var(--muted-foreground)]">across all closers</p>
+              <p className="text-xs text-[var(--muted-foreground)]">named closers and unassigned shared calendars</p>
             </CardContent>
           </Card>
           <Card>
@@ -445,6 +448,11 @@ export default function ScoreboardPage() {
               </tbody>
             </table>
           </div>
+          {closerBoard.some((c) => c.sharedCalendar) && (
+            <p className="text-xs text-amber-800 mt-2">
+              Unassigned demos are on {ADMIN_CALENDAR_EMAIL} or {COLD_EMAIL_CALENDAR_EMAIL}. They are not credited to Colin or Matthew until a recording names who ran the call.
+            </p>
+          )}
           {data.unattributedCashCents !== 0 && (
             <p className="text-xs text-yellow-700 mt-2">
               ⚠ {formatCents(data.unattributedCashCents)} of upfront cash this period isn&apos;t assigned to any closer
@@ -507,6 +515,11 @@ function CloserRowGroup({
         <td className="p-3 font-medium">
           <span className="inline-block w-4 text-[var(--muted-foreground)]">{isExpanded ? "▾" : "▸"}</span>
           {c.name}
+          {c.sharedCalendar && (
+            <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide bg-amber-100 text-amber-800">
+              {SHARED_CALENDAR_LABEL}
+            </span>
+          )}
         </td>
         <td className="p-3 text-right">{c.demos}</td>
         <td className="p-3 text-right text-green-600 font-medium">{c.shows}</td>
@@ -581,7 +594,11 @@ function CloserDetailPanel({
 
       {/* Every demo behind the count */}
       <div>
-        <p className="font-semibold mb-1">Demos on {detail.closer.name}&apos;s calendar this period ({detail.demos.length} rows)</p>
+        <p className="font-semibold mb-1">
+          {detail.closer.id === UNASSIGNED_CLOSER_ID
+            ? `Shared-calendar demos with no closer yet (${detail.demos.length} rows). Not credited until a recording names who ran the call.`
+            : `Demos on ${detail.closer.name}'s calendar this period (${detail.demos.length} rows)`}
+        </p>
         {detail.demos.length === 0 ? (
           <p className="text-[var(--muted-foreground)]">None.</p>
         ) : (
@@ -659,7 +676,11 @@ function CloserDetailPanel({
           {detail.cash.refunds.length > 0 ? `, ${detail.cash.refunds.length} refund${detail.cash.refunds.length === 1 ? "" : "s"}` : ""})
         </p>
         {countedPayments.length === 0 && excludedPayments.length === 0 && detail.cash.refunds.length === 0 ? (
-          <p className="text-[var(--muted-foreground)]">No payments landed on {detail.closer.name}&apos;s deals this period.</p>
+          <p className="text-[var(--muted-foreground)]">
+            {detail.closer.id === UNASSIGNED_CLOSER_ID
+              ? "Shared-calendar demos are not given closer credit or cash until the recording sets a closer."
+              : `No payments landed on ${detail.closer.name}'s deals this period.`}
+          </p>
         ) : (
           <table className="w-full text-xs">
             <thead className="text-[var(--muted-foreground)]">
