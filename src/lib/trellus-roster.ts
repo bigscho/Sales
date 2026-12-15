@@ -1,9 +1,11 @@
 import { resolveSetterAlias } from "./setter-aliases";
 
 // Names for unmapped Trellus resource_ids. The dialer sync only stores ids in
-// SyncLog; GET https://api.trellus.ai/bootstrap (same Bearer key as the RPT
-// session API) is the roster that joins user_id → user_name / platform_email.
-// Missing or rejected roster responses degrade to id-only seats.
+// SyncLog. The roster that joins user_id → user_name / email is
+// GET https://ext.trellus.ai/visible with an `api_key` header (fallback
+// GET https://ext.trellus.ai/bootstrap, same header). api.trellus.ai/bootstrap
+// with Authorization: Bearer returns 401 even for the team key that can list
+// sessions. Missing or rejected roster responses degrade to id-only seats.
 
 export interface TrellusRosterUser {
   id: string;
@@ -71,6 +73,27 @@ export function extractRosterUsers(body: unknown): TrellusRosterUser[] {
   };
 
   visit(body, 0);
+
+  // /visible keeps emails in a sibling map, not on the user objects.
+  const attachEmails = (node: unknown, depth: number) => {
+    if (depth > 6 || node == null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) attachEmails(item, depth + 1);
+      return;
+    }
+    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+      if ((key === "user_id_to_email" || key === "userIdToEmail") && value && typeof value === "object" && !Array.isArray(value)) {
+        for (const [id, email] of Object.entries(value as Record<string, unknown>)) {
+          const user = found.get(id);
+          if (user && !user.email && typeof email === "string" && email.trim()) user.email = email.trim();
+        }
+      } else {
+        attachEmails(value, depth + 1);
+      }
+    }
+  };
+  attachEmails(body, 0);
+
   return [...found.values()];
 }
 
@@ -167,7 +190,10 @@ export function buildUnmappedSeats(
     .sort((a, b) => b.dials - a.dials || a.trellusUserId.localeCompare(b.trellusUserId));
 }
 
-const BOOTSTRAP_URL = "https://api.trellus.ai/bootstrap";
+// Verified 2026-10-30: Bearer against api.trellus.ai/bootstrap is 401.
+// The team key reads the roster from ext.trellus.ai with an api_key header.
+const VISIBLE_URL = "https://ext.trellus.ai/visible";
+const BOOTSTRAP_URL = "https://ext.trellus.ai/bootstrap";
 const ROSTER_TTL_MS = 10 * 60 * 1000;
 
 let rosterCache: { at: number; users: TrellusRosterUser[] } | null = null;
@@ -176,9 +202,9 @@ export function resetTrellusRosterCache() {
   rosterCache = null;
 }
 
-async function fetchBootstrap(authorization: string): Promise<Response> {
-  return fetch(BOOTSTRAP_URL, {
-    headers: { Authorization: authorization, Accept: "application/json" },
+async function fetchRoster(url: string, apiKey: string): Promise<Response> {
+  return fetch(url, {
+    headers: { api_key: apiKey, Accept: "application/json" },
     signal: AbortSignal.timeout(8000),
   });
 }
@@ -195,12 +221,10 @@ export async function loadTrellusRoster(
     return { users: rosterCache.users, available: true };
   }
   try {
-    let res = await fetchBootstrap(`Bearer ${apiKey}`);
-    if (res.status === 401 || res.status === 403) {
-      res = await fetchBootstrap(apiKey);
-    }
+    let res = await fetchRoster(VISIBLE_URL, apiKey);
+    if (!res.ok) res = await fetchRoster(BOOTSTRAP_URL, apiKey);
     if (!res.ok) {
-      console.error(`[trellus] bootstrap ${res.status}`);
+      console.error(`[trellus] roster ${res.status}`);
       return { users: rosterCache?.users ?? [], available: false };
     }
     const body = await res.json();

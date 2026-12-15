@@ -38,16 +38,21 @@ export async function GET(request: NextRequest) {
       (acc, r) => Object.assign(acc, r.unmappedResourceIds),
       {} as Record<string, number>,
     );
+    const sessions = results.reduce((n, r) => n + r.sessions, 0);
     await prisma.syncLog.update({
       where: { id: log.id },
       data: {
         status: "success",
-        recordsSynced: results.reduce((n, r) => n + Object.keys(r.setters).length, 0),
+        // Session rows returned by Trellus, not mapped setters. A healthy
+        // weekday is hundreds to thousands. A handful means the key cannot
+        // see the team — the request body is the same one the team key uses.
+        recordsSynced: sessions,
         completedAt: new Date(),
         // Surface unmapped Trellus seats so a new setter's unmapped dials are
-        // visible in the log instead of silently dropped.
+        // visible in the log instead of silently dropped. Session count lives
+        // in recordsSynced; this column stays empty on a clean pull.
         errorMessage: Object.keys(unmapped).length
-          ? `unmapped resource_ids: ${JSON.stringify(unmapped)}`
+          ? `sessions=${sessions}; unmapped resource_ids: ${JSON.stringify(unmapped)}`
           : null,
       },
     });
