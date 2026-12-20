@@ -15,6 +15,7 @@ import {
 } from "@/lib/confirmations/internal-group";
 import { saveInternalInboundMessage } from "@/lib/confirmations/internal-messages";
 import { inboundOptOutIdentity, recordInboundOptOut } from "@/lib/confirmations/opt-out";
+import { runSendblueBridgeHook } from "@/lib/demo-coordinator/bridge-prod";
 
 // SendBlue inbound webhook. Two jobs:
 //  1. Learn group_ids and match them to bookings by prospect phone. The setter
@@ -212,11 +213,19 @@ export async function POST(request: NextRequest) {
       }
     }
 
+    // Missive bridge (display/coordination only — never affects texting).
+    // Awaited with its own 5s budget and catch-all so a Missive outage or the
+    // unapplied migration (P2021) can never change this webhook's response.
+    // `internal` is THIS request's classification, so a brand-new coaching
+    // group is never forwarded even on its first message.
+    const bridge = await runSendblueBridgeHook(body, internal);
+
     return NextResponse.json({
       received: true,
       action: existing ? "group_updated" : "group_captured",
       matched: !!matchedBookingId,
       origination,
+      bridge: bridge.action,
     });
   } catch (error) {
     console.error("SendBlue webhook error:", error);

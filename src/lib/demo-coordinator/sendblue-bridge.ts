@@ -1,0 +1,220 @@
+// SendBlue → Missive bridge processor. Called from the SendBlue webhook AFTER
+// all existing behavior (group upsert, origination, opt-outs) has run, inside a
+// try/catch + timeout so a Missive or migration failure can never change the
+// webhook's response. Dependency-injected so every guard is offline-testable.
+
+import { detectRescheduleIntent } from "./intent";
+import {
+  coerceContent,
+  contentHash,
+  fallbackHandle,
+  textToMissiveHtml,
+  INBOUND_CONTENT_CAP,
+  WEBHOOK_BODY_CAP,
+} from "./text";
+import type { PostMessageResult } from "@/lib/missive";
+
+/** Echo race window: SendBlue may echo our own send before the Missive webhook
+ * stored the returned handle. Same group + same contentHash within this window
+ * is our own message bouncing back. */
+export const ECHO_WINDOW_MS = 2 * 60 * 1000;
+
+export interface SendbluePayloadLike {
+  group_id?: string | null;
+  from_number?: string | number | null;
+  number?: string | number | null;
+  is_outbound?: boolean;
+  content?: unknown;
+  message_handle?: string | null;
+  status?: string | null;
+  is_reaction?: boolean;
+  media_url?: string | null;
+  date_sent?: string | null;
+}
+
+export interface OutboundSendRow {
+  id: string;
+  sendblueMessageHandle: string | null;
+}
+
+export interface BridgeDeps {
+  enabled(): boolean;
+  now(): Date;
+  db: {
+    /** Primary echo guard: an outbound send we initiated with this handle. */
+    findOutboundByHandle(handle: string): Promise<OutboundSendRow | null>;
+    /** Race-window echo guard: pending/sent outbound with this contentHash since `since`. */
+    findRecentOutboundByContent(
+      groupId: string,
+      hash: string,
+      since: Date
+    ): Promise<OutboundSendRow | null>;
+    backfillOutboundHandle(id: string, handle: string): Promise<void>;
+    /** Atomic create of MissiveForwardedMessage; "duplicate" on P2002. */
+    claimForwarded(
+      handle: string,
+      groupId: string,
+      direction: "inbound" | "outbound"
+    ): Promise<"claimed" | "duplicate">;
+    /** Release the claim after a failed post so a webhook retry can succeed. */
+    releaseForwarded(handle: string): Promise<void>;
+    /** Serialize first-message conversation creation; returns the known Missive id. */
+    upsertConversation(groupId: string): Promise<{ missiveConversationId: string | null }>;
+    saveConversationId(groupId: string, conversationId: string): Promise<void>;
+  };
+  /** Prospect display name + subject + day labels for a (possibly new) thread. */
+  threadMeta(groupId: string): Promise<{
+    fromName: string | null;
+    subject: string | null;
+    labelIds: string[];
+  }>;
+  post(opts: {
+    groupId: string;
+    fromName: string;
+    fromId: string;
+    bodyHtml: string;
+    externalId: string;
+    outbound: boolean;
+    deliveredAt?: number;
+    conversationId?: string | null;
+    conversationSubject?: string | null;
+    addSharedLabels?: string[];
+  }): Promise<PostMessageResult>;
+  /** Inbound reschedule intent hit — upserts today's reschedule item + label. */
+  onRescheduleIntent(
+    intent: "cancel" | "reschedule",
+    groupId: string,
+    conversationId: string | null
+  ): Promise<void>;
+}
+
+export interface BridgeResult {
+  action:
+    | "disabled"
+    | "no_group"
+    | "too_large"
+    | "internal_skipped"
+    | "empty_skipped"
+    | "outbound_error_skipped"
+    | "echo_skipped"
+    | "duplicate"
+    | "forwarded"
+    | "post_failed";
+  intent?: "cancel" | "reschedule" | null;
+}
+
+export async function processSendblueForMissive(
+  body: SendbluePayloadLike,
+  ctx: { internal: boolean },
+  deps: BridgeDeps
+): Promise<BridgeResult> {
+  if (!deps.enabled()) return { action: "disabled" };
+  const groupId = body.group_id;
+  if (!groupId) return { action: "no_group" };
+
+  // Size guard on the parsed payload (the route owns raw parsing and must not change).
+  try {
+    if (JSON.stringify(body).length > WEBHOOK_BODY_CAP) return { action: "too_large" };
+  } catch {
+    return { action: "too_large" };
+  }
+
+  // A brand-new coaching group must never be forwarded on its first message:
+  // ctx.internal is the classification computed in THIS request, not a stale row.
+  if (ctx.internal) return { action: "internal_skipped" };
+
+  const content = coerceContent(body.content, INBOUND_CONTENT_CAP);
+  const mediaUrl = typeof body.media_url === "string" ? body.media_url : null;
+  if (!content.trim() && !mediaUrl) return { action: "empty_skipped" };
+
+  const isOutbound = body.is_outbound === true;
+  const isReaction = body.is_reaction === true;
+
+  // A failed outbound must not show in Missive as delivered.
+  if (isOutbound && body.status === "ERROR") return { action: "outbound_error_skipped" };
+
+  // Echo loop guard — our own Missive-initiated send bouncing back from SendBlue.
+  if (isOutbound) {
+    if (body.message_handle) {
+      const byHandle = await deps.db.findOutboundByHandle(body.message_handle);
+      if (byHandle) return { action: "echo_skipped" };
+    }
+    if (content.trim()) {
+      const hash = contentHash(content);
+      const since = new Date(deps.now().getTime() - ECHO_WINDOW_MS);
+      const byContent = await deps.db.findRecentOutboundByContent(groupId, hash, since);
+      if (byContent) {
+        if (body.message_handle && !byContent.sendblueMessageHandle) {
+          await deps.db.backfillOutboundHandle(byContent.id, body.message_handle);
+        }
+        return { action: "echo_skipped" };
+      }
+    }
+  }
+
+  // Atomic per-message dedupe (webhook retries, double deliveries).
+  const fromNumber = body.from_number ?? body.number;
+  const handle =
+    (typeof body.message_handle === "string" && body.message_handle) ||
+    fallbackHandle({
+      groupId,
+      dateSent: body.date_sent ?? null,
+      content,
+      mediaUrl,
+      fromNumber: fromNumber == null ? null : String(fromNumber),
+    });
+  const direction = isOutbound ? "outbound" : "inbound";
+  const claim = await deps.db.claimForwarded(handle, groupId, direction);
+  if (claim === "duplicate") return { action: "duplicate" };
+
+  // Conversation row first (unique groupId serializes two simultaneous first
+  // messages; Missive-side `references` threading dedupes the rest).
+  const conversation = await deps.db.upsertConversation(groupId);
+  const meta = await deps.threadMeta(groupId);
+  const fromId = fromNumber == null ? groupId : String(fromNumber);
+  const fromName = isOutbound ? "Grassfed SendBlue" : meta.fromName || fromId;
+
+  let posted: PostMessageResult;
+  try {
+    posted = await deps.post({
+      groupId,
+      fromName,
+      fromId,
+      bodyHtml: textToMissiveHtml(content, mediaUrl),
+      externalId: handle,
+      outbound: isOutbound,
+      deliveredAt: body.date_sent
+        ? Math.floor(new Date(body.date_sent).getTime() / 1000)
+        : undefined,
+      conversationId: conversation.missiveConversationId,
+      conversationSubject: meta.subject,
+      addSharedLabels: conversation.missiveConversationId ? undefined : meta.labelIds,
+    });
+    if (!posted.ok) throw new Error(`missive_post_${posted.status}`);
+  } catch (err) {
+    // Free the dedupe row so SendBlue's retry can forward this message later.
+    await deps.db.releaseForwarded(handle);
+    console.error(
+      "missive bridge post failed:",
+      err instanceof Error ? err.message : "error"
+    );
+    return { action: "post_failed" };
+  }
+
+  let conversationId = conversation.missiveConversationId;
+  if (posted.conversationId && posted.conversationId !== conversationId) {
+    conversationId = posted.conversationId;
+    await deps.db.saveConversationId(groupId, posted.conversationId);
+  }
+
+  // Inbound reschedule intent — real text messages only, never reactions.
+  let intent: "cancel" | "reschedule" | null = null;
+  if (!isOutbound && !isReaction) {
+    intent = detectRescheduleIntent(content);
+    if (intent) {
+      await deps.onRescheduleIntent(intent, groupId, conversationId);
+    }
+  }
+
+  return { action: "forwarded", intent };
+}

@@ -5,7 +5,9 @@ const SESSION_COOKIE = "grassfed_session";
 const SECRET = new TextEncoder().encode(process.env.SESSION_SECRET || "grassfed-sales-default-secret-change-me");
 
 // Routes that don't require auth
-const PUBLIC_ROUTES = ["/login", "/api/auth"];
+// /missive-sidebar runs inside Missive's iframe with its own fragment-token
+// auth (src/lib/demo-coordinator/security.ts); its APIs verify every request.
+const PUBLIC_ROUTES = ["/login", "/api/auth", "/missive-sidebar"];
 // Webhook/cron routes — authenticated by external secrets, not user session
 const SYSTEM_ROUTES = [
   "/api/webhooks/",
@@ -21,6 +23,11 @@ const SYSTEM_ROUTES = [
   "/api/confirmations/t1",
   "/api/confirmations/dayof",
   "/api/reconnect/",
+  // Missive sidebar APIs authenticate themselves (sidebar JWT / session role /
+  // CRON_SECRET) — middleware can't cover them anyway since it skips any path
+  // containing a dot.
+  "/api/missive-sidebar/",
+  "/api/missive/",
 ];
 
 // Role-based route access

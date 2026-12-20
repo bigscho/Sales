@@ -13,7 +13,7 @@ import {
 } from "@/lib/demo-calendars";
 import { loadOptOutIndex, matchesOptOut } from "@/lib/confirmations/opt-out";
 import { etDayBoundsUtc, etDateString } from "./et-days";
-import { canonicalSourceKey, normalizePhone10 } from "./keys";
+import { canonicalSourceKey } from "./keys";
 import {
   closerLabelFor,
   dedupeGcalAcrossCalendars,

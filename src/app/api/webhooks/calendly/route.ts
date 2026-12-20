@@ -508,6 +508,67 @@ export async function POST(request: NextRequest) {
           });
         }
       }
+
+      // Missive demo coordinator: a TRUE cancel (not a reschedule-cancel) with no
+      // other active demo in the next 14 days goes on today's reschedule queue.
+      // Display-only; wrapped so a coordinator failure (including P2021 before
+      // the migration is applied) never changes this webhook's response. The
+      // cancellation.reason text is deliberately never stored.
+      try {
+        const { shouldQueueCalendlyCancel, hasOtherActiveDemoSoon, upsertRescheduleItem } =
+          await import("@/lib/demo-coordinator/coordinator-items");
+        const { canonicalSourceKey } = await import("@/lib/demo-coordinator/keys");
+        const cancelEmail = existing?.prospectEmail || inviteeEmail || null;
+        const cancelPhone = existing?.prospectPhone || phone || null;
+        const queue = shouldQueueCalendlyCancel({
+          rescheduled: rescheduled === true,
+          hasOtherActiveDemoSoon: await hasOtherActiveDemoSoon({
+            email: cancelEmail,
+            phone: cancelPhone,
+            excludeCalendarEventId: calendlyId,
+          }),
+        });
+        if (queue && (existing || inviteeName || cancelEmail)) {
+          const { lookupGroup } = await import("@/lib/confirmations/worklist");
+          const cancelGroupId = existing ? await lookupGroup(existing.id, cancelPhone) : null;
+          const item = await upsertRescheduleItem({
+            sourceKey: canonicalSourceKey(
+              existing && !existing.supersededAt
+                ? { bookingId: existing.id }
+                : { calendlyEventUuid: eventUuid || calendlyId }
+            ),
+            bookingId: existing && !existing.supersededAt ? existing.id : null,
+            demoDate: existing?.demoDate ?? demoDate ?? null,
+            prospectName: existing?.prospectName || inviteeName || "Unknown",
+            prospectEmail: cancelEmail,
+            prospectPhone: cancelPhone,
+            listingAddress: existing?.listingAddress ?? null,
+            groupId: cancelGroupId,
+            rescheduleReason: "calendly_cancel",
+            source: "calendly",
+            addedBy: "calendly_webhook",
+          });
+          // Same-Day Reschedules label when the group's thread is mapped.
+          const label = process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
+          if (label && item.groupId) {
+            const conv = await prisma.missiveConversation.findUnique({
+              where: { groupId: item.groupId },
+            });
+            if (conv?.missiveConversationId) {
+              const { setConversationLabelsBatch } = await import("@/lib/missive");
+              await setConversationLabelsBatch([
+                { id: conv.missiveConversationId, addSharedLabels: [label] },
+              ]);
+            }
+          }
+        }
+      } catch (err) {
+        console.error(
+          "coordinator cancel hook failed (webhook unaffected):",
+          err instanceof Error ? err.message : "error"
+        );
+      }
+
       return NextResponse.json({ received: true, action: rescheduled ? "reschedule_pending" : "canceled" });
     }
 
