@@ -36,6 +36,10 @@ interface WorklistRow {
   sendStatus: "not_sent" | "sent" | "failed" | "queued";
   sentDryRun: boolean;
   sentAt: string | null;
+  // Display-only live-calendar overlay (worklist-display.ts). "live" rows are
+  // active calendar events with no live DB row — for calling, never texting.
+  rowSource?: "db" | "live";
+  liveBadge?: "moved" | "canceled" | null;
 }
 
 interface Readiness {
@@ -75,6 +79,7 @@ export default function ConfirmationsPage() {
   const [editing, setEditing] = useState<Set<string>>(new Set());
   const [showSkips, setShowSkips] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
+  const [liveSyncError, setLiveSyncError] = useState<string | null>(null);
 
   const load = useCallback(async (v: "t1" | "dayof") => {
     setLoading(true);
@@ -84,6 +89,7 @@ export default function ConfirmationsPage() {
       setRows(data.rows || []);
       setReadiness(data.readiness || null);
       setLive(!!data.live);
+      setLiveSyncError(data.liveSyncError || null);
     } finally {
       setLoading(false);
     }
@@ -192,6 +198,12 @@ export default function ConfirmationsPage() {
               Check status
             </button>
           )}
+        </div>
+      )}
+
+      {liveSyncError && (
+        <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2 text-xs text-amber-700">
+          Live calendar sync issue — list may be missing calendar-only rows ({liveSyncError})
         </div>
       )}
 
@@ -391,6 +403,7 @@ function Row({
   onSend: () => void;
 }) {
   const noGroup = row.blockReason === "no_group";
+  const liveOnly = row.blockReason === "live_only";
   const sent = row.sendStatus === "sent";
   const failed = row.sendStatus === "failed";
   const queued = row.sendStatus === "queued";
@@ -454,9 +467,29 @@ function Row({
               No group chat yet
             </span>
           )}
+          {liveOnly && (
+            <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-600 font-semibold">
+              Live calendar only — call to confirm
+            </span>
+          )}
+          {row.liveBadge === "moved" && (
+            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 font-semibold">
+              Moved on the calendar — check time
+            </span>
+          )}
+          {row.liveBadge === "canceled" && (
+            <span className="px-2 py-0.5 rounded-full bg-red-500/15 text-red-500 font-semibold">
+              Calendar disagrees — shows canceled/moved
+            </span>
+          )}
         </div>
 
-        {isEditing ? (
+        {liveOnly ? (
+          <p className="text-[11px] text-[var(--muted-foreground)] max-w-xl">
+            This demo is live on Calendly/Google Calendar but has no sendable record here, so no
+            text goes out. Call the prospect to confirm.
+          </p>
+        ) : isEditing ? (
           <textarea
             value={editValue ?? row.body}
             onChange={(e) => onEditChange(e.target.value)}
@@ -480,7 +513,7 @@ function Row({
             group (line + agent), send one message, and this row goes live. Call-only until then.
           </p>
         ) : (
-          !sent && (
+          !sent && !liveOnly && (
             <button onClick={onEditToggle} className="mt-1.5 text-[11px] text-[var(--muted-foreground)] hover:text-[var(--foreground)] underline">
               {isEditing ? "Done editing" : "Edit text"}
             </button>
@@ -498,7 +531,7 @@ function Row({
           <span className="text-sm font-semibold text-amber-600">In progress</span>
         ) : failed ? (
           <span className="text-[11px] text-red-500">Failed — held, not resent</span>
-        ) : noGroup ? (
+        ) : noGroup || liveOnly ? (
           <span className="text-xs text-[var(--muted-foreground)]">Call only</span>
         ) : (
           <button

@@ -129,19 +129,32 @@ export async function upsertConfirmItems(items: LiveDemoDisplay[]): Promise<void
       calendarLabel: item.calendarLabel,
       groupId: item.groupId,
     };
-    await prisma.demoCoordinatorItem.upsert({
-      where: {
-        kind_sourceKey_listDateEt: { kind: "confirm", sourceKey: item.sourceKey, listDateEt },
-      },
-      create: {
-        kind: "confirm",
-        sourceKey: item.sourceKey,
-        listDateEt,
-        addedBy: "sync",
-        ...display,
-      },
-      update: display,
-    });
+    try {
+      await prisma.demoCoordinatorItem.upsert({
+        where: {
+          kind_sourceKey_listDateEt: { kind: "confirm", sourceKey: item.sourceKey, listDateEt },
+        },
+        create: {
+          kind: "confirm",
+          sourceKey: item.sourceKey,
+          listDateEt,
+          addedBy: "sync",
+          ...display,
+        },
+        update: display,
+      });
+    } catch (err) {
+      // Two concurrent reads can race the same create; the loser's P2002 just
+      // means the row exists — refresh its display fields and move on.
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+        await prisma.demoCoordinatorItem.updateMany({
+          where: { kind: "confirm", sourceKey: item.sourceKey, listDateEt },
+          data: display,
+        });
+      } else {
+        throw err;
+      }
+    }
   }
 }
 
@@ -191,6 +204,29 @@ export async function upsertRescheduleItem(input: RescheduleUpsertInput) {
       },
     });
   }
+  try {
+    return await createRescheduleRow(input, listDateEt, now);
+  } catch (err) {
+    // Concurrent trigger (text + Calendly cancel in the same second) — the
+    // unique key makes one the winner; the loser appends its source chip.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") {
+      const row = await prisma.demoCoordinatorItem.findUnique({
+        where: {
+          kind_sourceKey_listDateEt: { kind: "reschedule", sourceKey: input.sourceKey, listDateEt },
+        },
+      });
+      if (row) {
+        return prisma.demoCoordinatorItem.update({
+          where: { id: row.id },
+          data: { sources: withSource(row.sources, input.source) },
+        });
+      }
+    }
+    throw err;
+  }
+}
+
+function createRescheduleRow(input: RescheduleUpsertInput, listDateEt: string, now: Date) {
   return prisma.demoCoordinatorItem.create({
     data: {
       kind: "reschedule",
