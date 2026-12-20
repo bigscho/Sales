@@ -44,6 +44,10 @@
     {
       "path": "/api/reconnect/process",
       "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/missive-sidebar/refresh",
+      "schedule": "*/10 * * * *"
     }
   ]
 }

@@ -1,0 +1,535 @@
+// Live demo fetchers + DB overlay for the coordinator sidebar. Network and
+// Prisma live here; all merge/filter decisions are the pure functions in
+// ./live-demos.ts. Results are cached in memory for 60 seconds per ET day with
+// stale-while-error: a Calendly/Google outage returns the last good list plus
+// liveSyncError instead of an empty sidebar.
+
+import { prisma } from "@/lib/db";
+import { getGoogleAccessToken } from "@/lib/google-auth";
+import {
+  demoCalendarsForSync,
+  eventBelongsToOtherDemoCalendar,
+  normalizeEmail,
+} from "@/lib/demo-calendars";
+import { loadOptOutIndex, matchesOptOut } from "@/lib/confirmations/opt-out";
+import { etDayBoundsUtc, etDateString } from "./et-days";
+import { canonicalSourceKey } from "./keys";
+import {
+  closerLabelFor,
+  dedupeGcalAcrossCalendars,
+  flagSameDayDuplicates,
+  groupFor,
+  keepCalendlyEvent,
+  keepGcalEvent,
+  listingAddressFromQna,
+  matchBooking,
+  mergeCalendlyAndGcal,
+  type BookingRowLite,
+  type CalendlySourceItem,
+  type GcalSourceItem,
+  type GroupRowLite,
+} from "./live-demos";
+
+const SOURCE_TIMEOUT_MS = 6000;
+const CACHE_TTL_MS = 60_000;
+const INVITEE_CONCURRENCY = 5;
+
+export interface LiveDemoDisplay {
+  sourceKey: string;
+  bookingId: string | null;
+  calendlyEventUuid: string | null;
+  gcalEventId: string | null;
+  demoDate: string; // ISO
+  demoDateEt: string; // YYYY-MM-DD ET
+  prospectName: string;
+  prospectEmail: string | null;
+  prospectPhone: string | null;
+  prospectTimezone: string | null;
+  listingAddress: string | null;
+  addressKind: "listing" | "area_only" | "none";
+  closerName: "Colin" | "Matthew" | null;
+  calendarLabel: string | null;
+  htmlLink: string | null;
+  groupId: string | null;
+  groupLastInboundAt: string | null;
+  inviteStatus: string | null;
+  demoStatus: string | null;
+  dbMismatch: boolean;
+  statusMismatch: boolean;
+  optedOut: boolean;
+  possibleDuplicate: boolean;
+  bookingCreatedAt: string | null; // "New" badge
+  movedFrom: string | null; // DB demoDate when the live time differs ("Moved: was 1:00 PM")
+  sources: ("calendly" | "gcal" | "db")[];
+}
+
+export interface LiveDemosResult {
+  items: LiveDemoDisplay[];
+  liveSyncError: string | null;
+  fetchedAt: string;
+}
+
+// === Calendly fetch ===
+
+let cachedOrgUri: string | null = null;
+
+async function calendlyGet(path: string, token: string): Promise<Record<string, unknown> | null> {
+  const res = await fetch(`https://api.calendly.com${path}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`calendly_http_${res.status}`);
+  return res.json();
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+async function fetchCalendlyDemos(startUtc: Date, endUtc: Date): Promise<CalendlySourceItem[]> {
+  const token = process.env.CALENDLY_API_TOKEN;
+  if (!token) throw new Error("calendly_token_missing");
+  if (!cachedOrgUri) {
+    const me = await calendlyGet("/users/me", token);
+    cachedOrgUri =
+      ((me?.resource as Record<string, unknown> | undefined)?.current_organization as string) || null;
+    if (!cachedOrgUri) throw new Error("calendly_org_missing");
+  }
+
+  type RawEvent = {
+    uri: string;
+    name?: string;
+    start_time?: string;
+    calendar_event?: { external_id?: string | null } | null;
+    event_memberships?: { user_email?: string }[];
+  };
+  const events: RawEvent[] = [];
+  let next: string | null =
+    `/scheduled_events?organization=${encodeURIComponent(cachedOrgUri)}&status=active` +
+    `&min_start_time=${startUtc.toISOString()}&max_start_time=${endUtc.toISOString()}&count=100`;
+  while (next) {
+    const data = await calendlyGet(next, token);
+    events.push(...(((data?.collection as RawEvent[]) || []) ?? []));
+    const nextUrl = (data?.pagination as { next_page?: string } | undefined)?.next_page;
+    next = nextUrl ? nextUrl.replace("https://api.calendly.com", "") : null;
+  }
+
+  const kept = events.filter((e) => e.uri && e.start_time && keepCalendlyEvent(e.name));
+
+  return (
+    await mapWithConcurrency(kept, INVITEE_CONCURRENCY, async (event) => {
+      const eventUuid = event.uri.split("/scheduled_events/")[1]?.split("/")[0] || "";
+      type RawInvitee = {
+        name?: string;
+        email?: string;
+        status?: string;
+        timezone?: string;
+        questions_and_answers?: { question?: string; answer?: string }[];
+      };
+      let invitee: RawInvitee | null = null;
+      try {
+        const data = await calendlyGet(`/scheduled_events/${eventUuid}/invitees?count=100`, token);
+        const collection = ((data?.collection as RawInvitee[]) || []).filter(
+          (i) => i.status === "active"
+        );
+        invitee = collection[0] || null;
+      } catch {
+        // invitee fetch failure: keep the event with calendar-level data only
+      }
+      if (!invitee) return null;
+      const qna = invitee.questions_and_answers || [];
+      const phoneQ = qna.find((q) => (q.question || "").toLowerCase().includes("phone"));
+      return {
+        eventUuid,
+        eventName: event.name || "",
+        startTime: event.start_time!,
+        externalId: event.calendar_event?.external_id || null,
+        hostEmail: event.event_memberships?.[0]?.user_email || null,
+        prospectName: invitee.name?.trim() || "Unknown",
+        prospectEmail: invitee.email || null,
+        prospectPhone: phoneQ?.answer || null,
+        prospectTimezone: invitee.timezone || null,
+        listingAddress: listingAddressFromQna(qna),
+      } satisfies CalendlySourceItem;
+    })
+  ).filter((x): x is CalendlySourceItem => x !== null);
+}
+
+// === Google Calendar fetch ===
+
+let cachedGoogleToken: { token: string; expiresAt: number } | null = null;
+
+async function googleToken(): Promise<string> {
+  if (cachedGoogleToken && Date.now() < cachedGoogleToken.expiresAt - 60_000) {
+    return cachedGoogleToken.token;
+  }
+  const email = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL;
+  const keyRaw = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
+  if (!email || !keyRaw) throw new Error("google_service_account_missing");
+  const token = await getGoogleAccessToken(
+    email,
+    keyRaw.replace(/\\n/g, "\n"),
+    "https://www.googleapis.com/auth/calendar.readonly"
+  );
+  cachedGoogleToken = { token, expiresAt: Date.now() + 55 * 60 * 1000 };
+  return token;
+}
+
+function gcalProspectName(summary: string): string {
+  const cleaned = summary
+    .replace(/Grassfed Demo\s*[-:]\s*/i, "")
+    .replace(/\s+and\s+(Colin|Will|Matthew|Mark)(\s+\w+)?\s*$/i, "")
+    .trim();
+  return cleaned || summary || "Unknown";
+}
+
+function isCalendlyMarked(summary: string, description: string): boolean {
+  const text = `${description} ${summary}`;
+  return (
+    text.includes("Calendly") ||
+    text.includes("Grassfed Demo") ||
+    text.includes("Booked by") ||
+    text.includes("Event Name")
+  );
+}
+
+async function fetchGcalDemos(
+  startUtc: Date,
+  endUtc: Date
+): Promise<{ items: GcalSourceItem[]; failedCalendars: string[] }> {
+  const token = await googleToken();
+  const items: GcalSourceItem[] = [];
+  const failedCalendars: string[] = [];
+
+  type RawGcalEvent = {
+    id: string;
+    summary?: string;
+    description?: string;
+    status?: string;
+    htmlLink?: string;
+    start?: { dateTime?: string; date?: string };
+    organizer?: { email?: string };
+    attendees?: { email?: string; self?: boolean; responseStatus?: string }[];
+  };
+
+  // One failing calendar must not drop the other three.
+  for (const cal of demoCalendarsForSync()) {
+    try {
+      const params = new URLSearchParams({
+        timeMin: startUtc.toISOString(),
+        timeMax: endUtc.toISOString(),
+        singleEvents: "true",
+        showDeleted: "false",
+        maxResults: "250",
+      });
+      const res = await fetch(
+        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(cal.email)}/events?${params}`,
+        { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS) }
+      );
+      if (!res.ok) {
+        failedCalendars.push(cal.email);
+        continue;
+      }
+      const data = (await res.json()) as { items?: RawGcalEvent[] };
+      for (const ev of data.items || []) {
+        if (!ev?.id) continue;
+        if (
+          eventBelongsToOtherDemoCalendar({
+            organizerEmail: ev.organizer?.email,
+            summary: ev.summary,
+            calendarEmail: cal.email,
+          })
+        ) {
+          continue;
+        }
+        const attendees = ev.attendees || [];
+        const external = attendees.filter((a) => {
+          const email = a.email?.toLowerCase();
+          return (
+            !!email &&
+            !email.endsWith("@grsfd.co") &&
+            !email.endsWith("@grassfed.tech") &&
+            !email.includes("calendly") &&
+            email !== cal.email.toLowerCase()
+          );
+        });
+        const summary = ev.summary || "";
+        const description = ev.description || "";
+        items.push({
+          eventId: ev.id,
+          calendarEmail: cal.email,
+          summary,
+          description,
+          status: ev.status || "confirmed",
+          startTime: ev.start?.dateTime || null,
+          isAllDay: !ev.start?.dateTime && !!ev.start?.date,
+          htmlLink: ev.htmlLink || null,
+          isCalendly: isCalendlyMarked(summary, description),
+          ownerDeclined: attendees.some((a) => a.self === true && a.responseStatus === "declined"),
+          externalAttendeeEmails: external.map((a) => a.email!),
+          prospectName: gcalProspectName(summary),
+          prospectEmail: external[0]?.email || null,
+          prospectPhone: (description.match(/Phone Number:\s*(.+)/i)?.[1] || "").trim() || null,
+        });
+      }
+    } catch {
+      failedCalendars.push(cal.email);
+    }
+  }
+  return { items, failedCalendars };
+}
+
+// === DB overlay ===
+
+async function lookupFallbackArea(email: string | null): Promise<string | null> {
+  if (!email) return null;
+  const agent = await prisma.agent.findFirst({
+    where: { email: { equals: email, mode: "insensitive" } },
+    select: { city: true, state: true },
+  });
+  return agent?.city || agent?.state || null;
+}
+
+async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[]; liveSyncError: string | null }> {
+  const { startUtc, endUtc } = etDayBoundsUtc(ymd);
+
+  // Both sources in parallel; either failing alone degrades, both failing throws.
+  const [calendlyResult, gcalResult] = await Promise.allSettled([
+    fetchCalendlyDemos(startUtc, endUtc),
+    fetchGcalDemos(startUtc, endUtc),
+  ]);
+
+  const errors: string[] = [];
+  const calendlyItems = calendlyResult.status === "fulfilled" ? calendlyResult.value : [];
+  if (calendlyResult.status === "rejected") {
+    errors.push("calendly_unavailable");
+    console.error("live-sync calendly fetch failed:", (calendlyResult.reason as Error)?.message);
+  }
+  const gcalRaw = gcalResult.status === "fulfilled" ? gcalResult.value : { items: [], failedCalendars: [] };
+  if (gcalResult.status === "rejected") {
+    errors.push("gcal_unavailable");
+    console.error("live-sync gcal fetch failed:", (gcalResult.reason as Error)?.message);
+  } else if (gcalRaw.failedCalendars.length) {
+    errors.push(`gcal_partial:${gcalRaw.failedCalendars.length}`);
+  }
+  if (calendlyResult.status === "rejected" && gcalResult.status === "rejected") {
+    throw new Error("all_live_sources_failed");
+  }
+
+  // DB context for the same ET window.
+  const bookings: BookingRowLite[] = await prisma.booking.findMany({
+    where: { demoDate: { gte: startUtc, lt: endUtc } },
+    select: {
+      id: true,
+      prospectName: true,
+      prospectEmail: true,
+      prospectPhone: true,
+      prospectTimezone: true,
+      listingAddress: true,
+      googleEventId: true,
+      calendarEventId: true,
+      demoDate: true,
+      supersededAt: true,
+      inviteStatus: true,
+      createdAt: true,
+      source: true,
+      demo: { select: { status: true, closer: { select: { name: true } } } },
+    },
+  });
+
+  const knownGcalBookingEventIds = new Set(
+    bookings
+      .filter((b) => b.source === "gcal_sync" && !b.supersededAt && b.googleEventId)
+      .map((b) => b.googleEventId!)
+  );
+  const calendlyUuidToGoogleId = new Map<string, string>();
+  for (const b of bookings) {
+    if (b.calendarEventId?.startsWith("calendly_") && b.googleEventId) {
+      calendlyUuidToGoogleId.set(b.calendarEventId.slice("calendly_".length), b.googleEventId);
+    }
+  }
+
+  const gcalKept = dedupeGcalAcrossCalendars(gcalRaw.items).filter((ev) =>
+    keepGcalEvent(ev, knownGcalBookingEventIds)
+  );
+  const merged = mergeCalendlyAndGcal(calendlyItems, gcalKept, calendlyUuidToGoogleId);
+
+  const groups: GroupRowLite[] = await prisma.sendblueGroup.findMany({
+    where: { internal: false },
+    select: {
+      groupId: true,
+      bookingId: true,
+      prospectPhone: true,
+      participants: true,
+      lastInboundAt: true,
+    },
+  });
+  const optOuts = await loadOptOutIndex();
+
+  const items: LiveDemoDisplay[] = [];
+  const matchedBookingIds = new Set<string>();
+
+  for (const m of merged) {
+    const { live, superseded } = matchBooking(m, bookings);
+    if (live) matchedBookingIds.add(live.id);
+    const booking = live ?? superseded;
+    const prospectPhone = m.prospectPhone || booking?.prospectPhone || null;
+    const prospectEmail = m.prospectEmail || normalizeEmail(booking?.prospectEmail) || null;
+    const listingAddress = m.listingAddress || booking?.listingAddress || null;
+    const addressKind: LiveDemoDisplay["addressKind"] = listingAddress
+      ? "listing"
+      : (await lookupFallbackArea(prospectEmail))
+        ? "area_only"
+        : "none";
+    const areaOnly = addressKind === "area_only" ? await lookupFallbackArea(prospectEmail) : null;
+
+    const label = closerLabelFor(live?.demo?.closer?.name ?? null, m.hostEmail);
+    // Group: live booking id first, then the superseded booking (Daysi Quiles
+    // case — the frozen row is still the thread's registration), then phone.
+    const groupBookingIds = [live?.id, superseded?.id].filter((x): x is string => !!x);
+    const group = groupFor(groups, groupBookingIds, prospectPhone);
+
+    const liveStart = new Date(m.startTime).getTime();
+    const moved =
+      live && Math.abs(live.demoDate.getTime() - liveStart) > 60_000
+        ? live.demoDate.toISOString()
+        : null;
+    const statusMismatch =
+      !!live?.demo && ["cancelled", "rescheduled"].includes(live.demo.status);
+
+    items.push({
+      sourceKey: canonicalSourceKey({
+        bookingId: live?.id ?? null,
+        calendlyEventUuid: m.calendlyEventUuid,
+        gcalEventId: m.gcalEventId,
+      }),
+      bookingId: live?.id ?? null,
+      calendlyEventUuid: m.calendlyEventUuid,
+      gcalEventId: m.gcalEventId,
+      demoDate: m.startTime,
+      demoDateEt: etDateString(new Date(m.startTime)),
+      prospectName: m.prospectName,
+      prospectEmail,
+      prospectPhone,
+      prospectTimezone: m.prospectTimezone || booking?.prospectTimezone || null,
+      listingAddress: addressKind === "listing" ? listingAddress : areaOnly,
+      addressKind,
+      closerName: label.closerName,
+      calendarLabel: label.calendarLabel,
+      htmlLink: m.htmlLink,
+      groupId: group?.groupId ?? null,
+      groupLastInboundAt: group?.lastInboundAt?.toISOString() ?? null,
+      inviteStatus: live?.inviteStatus ?? null,
+      demoStatus: live?.demo?.status ?? null,
+      dbMismatch: !live && !!superseded,
+      statusMismatch,
+      optedOut: matchesOptOut(optOuts, prospectPhone, group?.groupId ?? null),
+      possibleDuplicate: false,
+      bookingCreatedAt: live?.createdAt.toISOString() ?? null,
+      movedFrom: moved,
+      sources: m.sources,
+    });
+  }
+
+  // DB-only pending demos (manual bookings, or rows whose live source was
+  // missed) still belong on the call list.
+  for (const b of bookings) {
+    if (b.supersededAt || matchedBookingIds.has(b.id)) continue;
+    if (!b.demo || b.demo.status !== "pending") continue;
+    const label = closerLabelFor(b.demo.closer?.name ?? null, null);
+    const group = groupFor(groups, [b.id], b.prospectPhone);
+    const areaOnly = b.listingAddress ? null : await lookupFallbackArea(b.prospectEmail);
+    items.push({
+      sourceKey: canonicalSourceKey({ bookingId: b.id }),
+      bookingId: b.id,
+      calendlyEventUuid: b.calendarEventId?.startsWith("calendly_")
+        ? b.calendarEventId.slice("calendly_".length)
+        : null,
+      gcalEventId: b.googleEventId,
+      demoDate: b.demoDate.toISOString(),
+      demoDateEt: etDateString(b.demoDate),
+      prospectName: b.prospectName,
+      prospectEmail: normalizeEmail(b.prospectEmail),
+      prospectPhone: b.prospectPhone,
+      prospectTimezone: b.prospectTimezone,
+      listingAddress: b.listingAddress || areaOnly,
+      addressKind: b.listingAddress ? "listing" : areaOnly ? "area_only" : "none",
+      closerName: label.closerName,
+      calendarLabel: label.calendarLabel,
+      htmlLink: null,
+      groupId: group?.groupId ?? null,
+      groupLastInboundAt: group?.lastInboundAt?.toISOString() ?? null,
+      inviteStatus: b.inviteStatus,
+      demoStatus: b.demo.status,
+      dbMismatch: false,
+      statusMismatch: false,
+      optedOut: matchesOptOut(optOuts, b.prospectPhone, group?.groupId ?? null),
+      possibleDuplicate: false,
+      bookingCreatedAt: b.createdAt.toISOString(),
+      movedFrom: null,
+      sources: ["db"],
+    });
+  }
+
+  const dupes = flagSameDayDuplicates(items);
+  for (const item of items) {
+    if (dupes.has(item)) item.possibleDuplicate = true;
+  }
+  items.sort((a, b) => new Date(a.demoDate).getTime() - new Date(b.demoDate).getTime());
+
+  return { items, liveSyncError: errors.length ? errors.join(",") : null };
+}
+
+// === 60s cache, stale-while-error ===
+
+const cache = new Map<string, { at: number; result: LiveDemosResult }>();
+
+export async function listLiveDemos(ymd: string): Promise<LiveDemosResult> {
+  const cached = cache.get(ymd);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.result;
+  try {
+    const { items, liveSyncError } = await buildDisplayItems(ymd);
+    const result: LiveDemosResult = { items, liveSyncError, fetchedAt: new Date().toISOString() };
+    cache.set(ymd, { at: Date.now(), result });
+    return result;
+  } catch (err) {
+    console.error("live-sync failed:", err instanceof Error ? err.message : "error");
+    if (cached) {
+      return { ...cached.result, liveSyncError: "live_sync_failed_stale" };
+    }
+    return { items: [], liveSyncError: "live_sync_failed", fetchedAt: new Date().toISOString() };
+  }
+}
+
+/** Which of the next 7 ET days have at least one live demo (for Next Demo Day). */
+export async function demoDaysAhead(now: Date): Promise<Set<string>> {
+  // One DB + source sweep would be 7 live fetches; bookings alone are a good
+  // signal for which DAYS have demos (every Calendly/GCal demo lands a Booking
+  // within minutes), so day presence uses the DB and the chosen day gets the
+  // full live fetch.
+  const today = etDateString(now);
+  const { startUtc } = etDayBoundsUtc(today);
+  const end = new Date(startUtc.getTime() + 9 * 24 * 60 * 60 * 1000);
+  const bookings = await prisma.booking.findMany({
+    where: {
+      demoDate: { gte: startUtc, lt: end },
+      supersededAt: null,
+      demo: { status: "pending" },
+    },
+    select: { demoDate: true },
+  });
+  return new Set(bookings.map((b) => etDateString(b.demoDate)));
+}

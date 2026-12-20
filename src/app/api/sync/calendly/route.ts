@@ -4,6 +4,7 @@ import { getWeekRange } from "@/lib/utils";
 import { resolveBookedByAttribution } from "@/lib/setter-match";
 import { isDemoEventType, provisionalCloserFromHost } from "@/lib/demo-calendars";
 import { CLOSER_SOURCE_CALENDAR } from "@/lib/closer-from-transcript";
+import { listingAddressFromQna } from "@/lib/demo-coordinator/live-demos";
 
 // Polls Calendly API for scheduled events and syncs:
 // 1. New events not yet in DB (backup for webhook misses)
@@ -131,6 +132,28 @@ export async function POST() {
         ) {
           continue;
         }
+
+        // Backfill listingAddress when the webhook missed it (same Q&A rule:
+        // listing/address/zip) — upcoming demos only, so the poll doesn't spend
+        // an invitee fetch per historical event. Enrich-only, never overwrite.
+        if (!existing.listingAddress && eventStart.getTime() > now.getTime()) {
+          try {
+            const inviteesData = await calendlyFetch(
+              `/scheduled_events/${eventUuid}/invitees?count=1`,
+              token
+            );
+            const invitee: CalendlyInvitee | null = inviteesData?.collection?.[0] || null;
+            const listingAddress = listingAddressFromQna(invitee?.questions_and_answers);
+            if (listingAddress) {
+              await prisma.booking.update({
+                where: { id: existing.id },
+                data: { listingAddress },
+              });
+            }
+          } catch {
+            // Backfill is best-effort; the sync's real work continues.
+          }
+        }
         // Check if time changed (reschedule via GCal)
         const existingTime = new Date(existing.demoDate).getTime();
         const newTime = eventStart.getTime();
@@ -220,6 +243,7 @@ export async function POST() {
           prospectName: invitee.name || event.name || "Unknown",
           prospectEmail: invitee.email || null,
           prospectPhone: phone,
+          listingAddress: listingAddressFromQna(invitee.questions_and_answers),
           setterId,
           demoDate: eventStart,
           calendarEventId: compositeId,

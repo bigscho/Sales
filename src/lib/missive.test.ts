@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  discoverConversationForGroup,
+  messagesBelongToGroup,
+  missiveEnabled,
+  postCustomChannelMessage,
+  setConversationLabelsBatch,
+  type PostMessageOptions,
+} from "./missive";
+
+const ENV = {
+  MISSIVE_BRIDGE_ENABLED: "true",
+  MISSIVE_API_TOKEN: "tok",
+  MISSIVE_CUSTOM_CHANNEL_ID: "chan-1",
+  MISSIVE_ORGANIZATION_ID: "org-1",
+};
+
+const OPTS: PostMessageOptions = {
+  groupId: "grp1",
+  fromName: "Daysi Quiles",
+  fromId: "+14258706396",
+  bodyHtml: "hello",
+  externalId: "handle-1",
+  outbound: false,
+};
+
+type FetchCall = { url: string; init: RequestInit };
+
+function fakeFetch(responses: Array<{ status: number; body?: string; headers?: Record<string, string> }>) {
+  const calls: FetchCall[] = [];
+  const impl = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(url), init: init || {} });
+    const next = responses[Math.min(calls.length - 1, responses.length - 1)];
+    return new Response(next.body ?? "", {
+      status: next.status,
+      headers: next.headers,
+    });
+  }) as typeof fetch;
+  return { impl, calls };
+}
+
+test("missiveEnabled requires flag + token + channel id", () => {
+  assert.equal(missiveEnabled(ENV), true);
+  assert.equal(missiveEnabled({ ...ENV, MISSIVE_BRIDGE_ENABLED: "yes" }), false);
+  assert.equal(missiveEnabled({ ...ENV, MISSIVE_API_TOKEN: "" }), false);
+  assert.equal(missiveEnabled({ ...ENV, MISSIVE_CUSTOM_CHANNEL_ID: undefined }), false);
+});
+
+test("empty 201 body is success with a null conversation id (never throws)", async () => {
+  const { impl } = fakeFetch([{ status: 201, body: "" }]);
+  const r = await postCustomChannelMessage(OPTS, ENV, impl);
+  assert.deepEqual(r, { ok: true, status: 201, conversationId: null });
+});
+
+test("201 with a JSON body extracts the conversation id (object and string forms)", async () => {
+  const obj = fakeFetch([
+    { status: 201, body: JSON.stringify({ messages: { conversation: { id: "conv-9" } } }) },
+  ]);
+  assert.equal((await postCustomChannelMessage(OPTS, ENV, obj.impl)).conversationId, "conv-9");
+  const str = fakeFetch([
+    { status: 200, body: JSON.stringify({ messages: { conversation: "conv-8" } }) },
+  ]);
+  assert.equal((await postCustomChannelMessage(OPTS, ENV, str.impl)).conversationId, "conv-8");
+});
+
+test("unparseable success body degrades to null conversation id", async () => {
+  const { impl } = fakeFetch([{ status: 201, body: "not-json{{" }]);
+  const r = await postCustomChannelMessage(OPTS, ENV, impl);
+  assert.equal(r.ok, true);
+  assert.equal(r.conversationId, null);
+});
+
+test("message payload shape: references, external_id, from/to orientation, no notification", async () => {
+  const { impl, calls } = fakeFetch([{ status: 201 }]);
+  await postCustomChannelMessage(OPTS, ENV, impl);
+  const sent = JSON.parse(String(calls[0].init.body)) as { messages: Record<string, unknown> };
+  const m = sent.messages;
+  assert.equal(m.account, "chan-1");
+  assert.equal(m.organization, "org-1");
+  assert.deepEqual(m.references, ["sb-group:grp1"]);
+  assert.equal(m.external_id, "sb-msg:handle-1");
+  assert.equal((m.from_field as { id: string }).id, "+14258706396");
+  assert.equal((m.to_fields as { id: string }[])[0].id, "+13137683591");
+  assert.equal("notification" in m, false);
+
+  const out = fakeFetch([{ status: 201 }]);
+  await postCustomChannelMessage({ ...OPTS, outbound: true }, ENV, out.impl);
+  const m2 = (JSON.parse(String(out.calls[0].init.body)) as { messages: Record<string, unknown> }).messages;
+  assert.equal((m2.from_field as { id: string }).id, "+13137683591");
+  assert.equal((m2.to_fields as { id: string }[])[0].id, "+14258706396");
+});
+
+test("retries on 429 respecting Retry-After, then succeeds", async () => {
+  const { impl, calls } = fakeFetch([
+    { status: 429, headers: { "retry-after": "0" } },
+    { status: 201, body: "" },
+  ]);
+  const r = await postCustomChannelMessage(OPTS, ENV, impl);
+  assert.equal(r.ok, true);
+  assert.equal(calls.length, 2);
+});
+
+test("a hard 4xx does not retry and reports failure", async () => {
+  const { impl, calls } = fakeFetch([{ status: 400, body: "{}" }]);
+  const r = await postCustomChannelMessage(OPTS, ENV, impl);
+  assert.deepEqual(r, { ok: false, status: 400, conversationId: null });
+  assert.equal(calls.length, 1);
+});
+
+test("messagesBelongToGroup matches sb-group references and known sb-msg handles", () => {
+  const known = new Set(["h1"]);
+  assert.equal(
+    messagesBelongToGroup([{ references: ["sb-group:grp1"] }], "grp1", new Set()),
+    true
+  );
+  assert.equal(messagesBelongToGroup([{ external_id: "sb-msg:h1" }], "grp1", known), true);
+  assert.equal(messagesBelongToGroup([{ external_id: "sb-msg:h2" }], "grp1", known), false);
+  assert.equal(messagesBelongToGroup([{}], "grp1", known), false);
+});
+
+test("discoverConversationForGroup scans conversations and stops at the match", async () => {
+  const now = Date.now();
+  const { impl } = fakeFetch([
+    {
+      status: 200,
+      body: JSON.stringify({
+        conversations: [
+          { id: "c1", last_activity_at: Math.floor(now / 1000) - 60 },
+          { id: "c2", last_activity_at: Math.floor(now / 1000) - 120 },
+        ],
+      }),
+    },
+    { status: 200, body: JSON.stringify({ messages: [{ external_id: "sb-msg:other" }] }) },
+    { status: 200, body: JSON.stringify({ messages: [{ references: ["sb-group:grp1"] }] }) },
+  ]);
+  const id = await discoverConversationForGroup("grp1", new Set(), ENV, impl, now);
+  assert.equal(id, "c2");
+});
+
+test("discoverConversationForGroup gives up past the 14-day bound", async () => {
+  const now = Date.now();
+  const old = Math.floor(now / 1000) - 20 * 24 * 60 * 60;
+  const { impl, calls } = fakeFetch([
+    { status: 200, body: JSON.stringify({ conversations: [{ id: "c1", last_activity_at: old }] }) },
+  ]);
+  const id = await discoverConversationForGroup("grp1", new Set(), ENV, impl, now);
+  assert.equal(id, null);
+  assert.equal(calls.length, 1); // never fetched c1's messages
+});
+
+test("setConversationLabelsBatch reports merged conversation ids", async () => {
+  const { impl, calls } = fakeFetch([
+    { status: 200, body: JSON.stringify({ conversations: [{ id: "merged-1" }] }) },
+  ]);
+  const results = await setConversationLabelsBatch(
+    [{ id: "orig-1", addSharedLabels: ["lab1"] }],
+    ENV,
+    impl
+  );
+  assert.deepEqual(results, [{ requestedId: "orig-1", resultId: "merged-1", ok: true }]);
+  assert.match(calls[0].url, /\/conversations\/orig-1$/);
+  const body = JSON.parse(String(calls[0].init.body)) as {
+    conversations: Record<string, unknown>[];
+  };
+  assert.deepEqual(body.conversations[0].add_shared_labels, ["lab1"]);
+  assert.equal(body.conversations[0].organization, "org-1");
+});
