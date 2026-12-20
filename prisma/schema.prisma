@@ -772,6 +772,94 @@ model ConfirmationOptOut {
   @@index([groupId])
 }
 
+// === MISSIVE DEMO COORDINATOR ===
+// SendBlue <-> Missive custom-channel bridge + the 320px coordinator sidebar.
+// Apply prisma/migrations/20261220120000_missive_demo_coordinator/migration.sql
+// by hand before deploy — Vercel does not run migrations.
+
+// Maps a SendBlue group to its Missive custom-channel conversation. The
+// conversation id can be unknown for a while (POST /v1/messages may 201 with an
+// empty body); it is harvested later via the outgoing webhook, sidebar thread
+// selection, or a bounded conversation scan.
+model MissiveConversation {
+  id                    String   @id @default(cuid())
+  groupId               String   @unique // SendblueGroup.groupId
+  missiveConversationId String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@index([missiveConversationId])
+}
+
+// One row per SendBlue message forwarded into Missive — webhook-retry dedupe.
+// Keyed on SendBlue's message_handle (or a deterministic fallback hash).
+model MissiveForwardedMessage {
+  sendblueHandle String   @id
+  groupId        String
+  direction      String // "inbound" | "outbound"
+  forwardedAt    DateTime @default(now())
+
+  @@index([groupId])
+}
+
+// Claim-first idempotency row for a coordinator reply typed in Missive. Created
+// BEFORE the SendBlue send (unique missiveMessageId = the atomic claim) so a
+// webhook redelivery can never double-text a prospect. Also the echo-loop guard:
+// the SendBlue webhook skips outbound echoes whose handle (or 2-min contentHash)
+// matches a row here.
+model MissiveOutboundSend {
+  id                    String   @id @default(cuid())
+  missiveMessageId      String   @unique // message.id from Missive outgoing webhook (atomic claim)
+  groupId               String
+  status                String // "pending" | "sent" | "dry_run" | "failed"
+  failureReason         String? // "opted_out" | "sendblue_error" | "no_group" | "internal_group"
+  sendblueMessageHandle String?  @unique // returned by sendGroupMessage (primary loop guard)
+  contentHash           String? // sha256(normalizedText) for 2-min race-window echo guard
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  @@index([groupId, createdAt])
+}
+
+// One card on the coordinator sidebar: a confirm (Next Demo Day 3-call cadence)
+// or a same-day reschedule queue item. Keyed by listDateEt (the DEMO's ET date
+// for confirms; the surfaced ET date for reschedules) so Friday calls on Monday
+// demos persist, and yesterday's reschedules drop off at midnight ET without
+// deletion. sourceKey rules live in src/lib/demo-coordinator/keys.ts.
+model DemoCoordinatorItem {
+  id                String    @id @default(cuid())
+  kind              String // "confirm" | "reschedule"
+  sourceKey         String // canonical key — booking:<id> | calendly:<uuid> | gcal:<eventId> | sendblue:<groupId> | manual:<uuid>
+  bookingId         String? // matched live Booking.id when present
+  demoDate          DateTime? // nullable for manual add from unmatched thread
+  listDateEt        String // YYYY-MM-DD in America/New_York (confirm = demoDateEt; reschedule = date surfaced)
+  prospectName      String
+  prospectEmail     String?
+  prospectPhone     String?
+  listingAddress    String?
+  addressKind       String    @default("none") // "listing" | "area_only" | "none"
+  closerName        String? // "Colin" | "Matthew" | null
+  calendarLabel     String? // e.g. "Cold email calendar" | "Admin calendar"
+  groupId           String?
+  callAttempts      Int       @default(0) // 0..3, always synced with callLog length
+  callLog           Json? // [{ n: 1, at: ISO8601, outcome: CallOutcome }], max 3
+  confirmStatus     String    @default("pending") // pending | confirmed | no_answer | cancelled | reschedule_requested
+  notes             String?   @db.Text
+  rescheduleReason  String? // keyword | calendly_cancel | no_show | email | manual | cancelled
+  sources           String[]  @default([]) // e.g. ["text", "calendly", "email", "no_show", "manual"]
+  surfacedAt        DateTime?
+  lastSeenInboundAt DateTime?
+  rebookedAt        DateTime?
+  rebookedFor       DateTime?
+  addedBy           String? // sidebar | sendblue_inbound | calendly_webhook | sync
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@unique([kind, sourceKey, listDateEt])
+  @@index([kind, listDateEt])
+  @@index([groupId])
+}
+
 // === RECONNECT SEQUENCE (closer books a 2nd call via the "Grassfed Reconnect"
 // Calendly event type). Deliberately NOT a Booking row — a Booking would leak
 // into setter activity, the scoreboard, payroll, /demos, the Fireflies show
