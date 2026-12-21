@@ -120,3 +120,7 @@ html[data-missive-sidebar] body {
 .missive-sidebar .missive-demo-row button {
   flex: 0 0 auto;
 }
+
+.missive-sidebar .missive-drag-grip:active {
+  cursor: grabbing;
+}

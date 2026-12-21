@@ -19,6 +19,15 @@ import type {
   SidebarDemoCard,
 } from "@/lib/demo-coordinator/sidebar-data";
 import type { CallOutcome } from "@/lib/demo-coordinator/call-log";
+import {
+  hasCustomOrder,
+  mergeCustomOrder,
+  orderStorageKey,
+  parseSavedOrder,
+  reorderKeys,
+  type SidebarOrderTab,
+} from "@/lib/demo-coordinator/list-order";
+import { SortableList } from "./SortableList";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 declare global {
@@ -540,6 +549,7 @@ function DemoCard({
   onAction,
   onNoShow,
   onOpenChat,
+  dragHandle,
 }: {
   card: SidebarDemoCard;
   mode: "confirms" | "today";
@@ -547,6 +557,7 @@ function DemoCard({
   onAction: (itemId: string, body: Record<string, unknown>) => Promise<void>;
   onNoShow?: (card: SidebarDemoCard) => Promise<void>;
   onOpenChat: (card: SidebarDemoCard) => Promise<{ conversationId: string | null; message: string | null }>;
+  dragHandle?: React.ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
@@ -621,6 +632,7 @@ function DemoCard({
           cursor: "pointer",
         }}
       >
+        {dragHandle}
         <div style={{ width: 62, flex: "0 0 62px", fontSize: 11, whiteSpace: "nowrap" }}>
           {card.demoDate ? fmtTime(card.demoDate, ET) : "—"}
         </div>
@@ -963,11 +975,13 @@ function RescheduleCard({
   now,
   onAction,
   onOpenChat,
+  dragHandle,
 }: {
   item: ReschedulePayload["open"][number];
   now: Date;
   onAction: (itemId: string, body: Record<string, unknown>) => Promise<void>;
   onOpenChat: (card: SidebarDemoCard) => Promise<{ conversationId: string | null; message: string | null }>;
+  dragHandle?: React.ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
@@ -1017,6 +1031,7 @@ function RescheduleCard({
           cursor: "pointer",
         }}
       >
+        {dragHandle}
         <div style={{ width: 62, flex: "0 0 62px", fontSize: 11, whiteSpace: "nowrap" }}>
           {item.demoDate ? fmtTime(item.demoDate, ET) : surfaced ? fmtTime(item.surfacedAt!, ET) : "—"}
         </div>
@@ -1215,6 +1230,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(
     () => (localStorage.getItem("mdc_status") as StatusFilter) || "needs_call"
   );
+  const [orderTick, setOrderTick] = useState(0);
   const [addOpen, setAddOpen] = useState(false);
   const [addQuery, setAddQuery] = useState("");
   const [addResults, setAddResults] = useState<
@@ -1473,6 +1489,60 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
     .filter((c) => matchesFilters(c, closerFilter, statusFilter, search))
     .sort((a, b) => (a.demoDate || "").localeCompare(b.demoDate || ""));
 
+  const readSavedOrder = (orderTab: SidebarOrderTab, ymd: string | undefined): string[] | null => {
+    void orderTick;
+    if (!ymd || typeof window === "undefined") return null;
+    try {
+      return parseSavedOrder(localStorage.getItem(orderStorageKey(orderTab, ymd)));
+    } catch {
+      return null;
+    }
+  };
+  const writeSavedOrder = (orderTab: SidebarOrderTab, ymd: string, keys: string[] | null) => {
+    try {
+      const key = orderStorageKey(orderTab, ymd);
+      if (!keys || keys.length === 0) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(keys));
+    } catch {
+      // ignore quota / private mode
+    }
+    setOrderTick((n) => n + 1);
+  };
+
+  const confirmsSaved = readSavedOrder("confirms", confirms?.day);
+  const todaySaved = readSavedOrder("today", today?.day);
+  const reschedSaved = readSavedOrder("reschedules", resched?.day);
+  const orderedNeedsCall = mergeCustomOrder(confirmsSaved, needsCall, needsCall);
+  const orderedExhausted = mergeCustomOrder(confirmsSaved, exhausted, exhausted);
+  const orderedConfirmed = mergeCustomOrder(confirmsSaved, confirmedCards, confirmedCards);
+  const orderedCancelled = mergeCustomOrder(confirmsSaved, cancelledCards, cancelledCards);
+  const orderedToday = mergeCustomOrder(todaySaved, todayCards, todayCards);
+  const orderedResched = mergeCustomOrder(reschedSaved, resched?.open ?? [], resched?.open ?? []);
+
+  const persistReorder = (
+    orderTab: SidebarOrderTab,
+    ymd: string,
+    currentKeys: string[],
+    fromKey: string,
+    toKey: string
+  ) => {
+    writeSavedOrder(orderTab, ymd, reorderKeys(currentKeys, fromKey, toKey));
+  };
+
+  const confirmsPersistKeys = (() => {
+    const displayed = [
+      ...orderedNeedsCall,
+      ...orderedExhausted,
+      ...orderedConfirmed,
+      ...orderedCancelled,
+    ].map((c) => c.sourceKey);
+    const seen = new Set(displayed);
+    for (const item of confirms?.items ?? []) {
+      if (!seen.has(item.sourceKey)) displayed.push(item.sourceKey);
+    }
+    return displayed;
+  })();
+
   return (
     <div className="missive-sidebar" style={S.page}>
       {/* ── Pinned Current Thread Match ── */}
@@ -1700,58 +1770,95 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
             </div>
           )}
 
+          {hasCustomOrder(confirmsSaved) && confirms && (
+            <button
+              style={{ ...S.btn, minHeight: 24, padding: "1px 8px", fontSize: 11, marginBottom: 4 }}
+              onClick={() => writeSavedOrder("confirms", confirms.day, null)}
+            >
+              Reset order
+            </button>
+          )}
+
           {statusFilter !== "confirmed" && (
             <>
-              {needsCall.map((c) => (
-                <DemoCard
-                  key={c.sourceKey}
-                  card={c}
-                  mode="confirms"
-                  now={now}
-                  onAction={patchItem}
-                  onOpenChat={openChat}
-                />
-              ))}
-              {needsCall.length === 0 && (
-                <div style={{ ...S.muted, padding: 8 }}>Nothing needs a call 🎉</div>
-              )}
-              <Section title="Reached 3 calls, not confirmed" count={exhausted.length}>
-                {exhausted.map((c) => (
+              <SortableList
+                items={orderedNeedsCall}
+                onReorder={(from, to) =>
+                  confirms &&
+                  persistReorder("confirms", confirms.day, confirmsPersistKeys, from, to)
+                }
+                renderItem={(c, grip) => (
                   <DemoCard
-                    key={c.sourceKey}
                     card={c}
                     mode="confirms"
                     now={now}
                     onAction={patchItem}
                     onOpenChat={openChat}
+                    dragHandle={grip}
                   />
-                ))}
+                )}
+              />
+              {needsCall.length === 0 && (
+                <div style={{ ...S.muted, padding: 8 }}>Nothing needs a call 🎉</div>
+              )}
+              <Section title="Reached 3 calls, not confirmed" count={exhausted.length}>
+                <SortableList
+                  items={orderedExhausted}
+                  onReorder={(from, to) =>
+                    confirms &&
+                    persistReorder("confirms", confirms.day, confirmsPersistKeys, from, to)
+                  }
+                  renderItem={(c, grip) => (
+                    <DemoCard
+                      card={c}
+                      mode="confirms"
+                      now={now}
+                      onAction={patchItem}
+                      onOpenChat={openChat}
+                      dragHandle={grip}
+                    />
+                  )}
+                />
               </Section>
             </>
           )}
           <Section title="✅ Confirmed" count={confirmedCards.length} collapsed={statusFilter !== "confirmed"}>
-            {confirmedCards.map((c) => (
-              <DemoCard
-                key={c.sourceKey}
-                card={c}
-                mode="confirms"
-                now={now}
-                onAction={patchItem}
-                onOpenChat={openChat}
-              />
-            ))}
+            <SortableList
+              items={orderedConfirmed}
+              onReorder={(from, to) =>
+                confirms &&
+                persistReorder("confirms", confirms.day, confirmsPersistKeys, from, to)
+              }
+              renderItem={(c, grip) => (
+                <DemoCard
+                  card={c}
+                  mode="confirms"
+                  now={now}
+                  onAction={patchItem}
+                  onOpenChat={openChat}
+                  dragHandle={grip}
+                />
+              )}
+            />
           </Section>
           <Section title="📅 Reschedule / ❌ Canceled" count={cancelledCards.length} collapsed>
-            {cancelledCards.map((c) => (
-              <DemoCard
-                key={c.sourceKey}
-                card={c}
-                mode="confirms"
-                now={now}
-                onAction={patchItem}
-                onOpenChat={openChat}
-              />
-            ))}
+            <SortableList
+              items={orderedCancelled}
+              onReorder={(from, to) =>
+                confirms &&
+                persistReorder("confirms", confirms.day, confirmsPersistKeys, from, to)
+              }
+              renderItem={(c, grip) => (
+                <DemoCard
+                  card={c}
+                  mode="confirms"
+                  now={now}
+                  onAction={patchItem}
+                  onOpenChat={openChat}
+                  dragHandle={grip}
+                />
+              )}
+            />
           </Section>
         </>
       )}
@@ -1770,17 +1877,38 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
               Calendar sync issue — showing saved list
             </div>
           )}
-          {todayCards.map((c) => (
-            <DemoCard
-              key={c.sourceKey}
-              card={c}
-              mode="today"
-              now={now}
-              onAction={patchItem}
-              onNoShow={noShowToReschedule}
-              onOpenChat={openChat}
-            />
-          ))}
+          {hasCustomOrder(todaySaved) && today && (
+            <button
+              style={{ ...S.btn, minHeight: 24, padding: "1px 8px", fontSize: 11, marginBottom: 4 }}
+              onClick={() => writeSavedOrder("today", today.day, null)}
+            >
+              Reset order
+            </button>
+          )}
+          <SortableList
+            items={orderedToday}
+            onReorder={(from, to) =>
+              today &&
+              persistReorder(
+                "today",
+                today.day,
+                mergeCustomOrder(todaySaved, today.items, today.items).map((c) => c.sourceKey),
+                from,
+                to
+              )
+            }
+            renderItem={(c, grip) => (
+              <DemoCard
+                card={c}
+                mode="today"
+                now={now}
+                onAction={patchItem}
+                onNoShow={noShowToReschedule}
+                onOpenChat={openChat}
+                dragHandle={grip}
+              />
+            )}
+          />
           {todayCards.length === 0 && (
             <div style={{ ...S.muted, padding: 8 }}>No demos match.</div>
           )}
@@ -1834,15 +1962,36 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
               ))}
             </div>
           )}
-          {resched.open.map((item) => (
-            <RescheduleCard
-              key={item.sourceKey}
-              item={item}
-              now={now}
-              onAction={patchItem}
-              onOpenChat={openChat}
-            />
-          ))}
+          {hasCustomOrder(reschedSaved) && resched && (
+            <button
+              style={{ ...S.btn, minHeight: 24, padding: "1px 8px", fontSize: 11, marginBottom: 4 }}
+              onClick={() => writeSavedOrder("reschedules", resched.day, null)}
+            >
+              Reset order
+            </button>
+          )}
+          <SortableList
+            items={orderedResched}
+            onReorder={(from, to) =>
+              resched &&
+              persistReorder(
+                "reschedules",
+                resched.day,
+                mergeCustomOrder(reschedSaved, resched.open, resched.open).map((c) => c.sourceKey),
+                from,
+                to
+              )
+            }
+            renderItem={(item, grip) => (
+              <RescheduleCard
+                item={item}
+                now={now}
+                onAction={patchItem}
+                onOpenChat={openChat}
+                dragHandle={grip}
+              />
+            )}
+          />
           {resched.open.length === 0 && (
             <div style={{ ...S.muted, padding: 8 }}>No open reschedules today.</div>
           )}
