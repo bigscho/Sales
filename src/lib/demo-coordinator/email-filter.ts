@@ -1,8 +1,10 @@
 // Mia demo-only email filter. Pure decision pipeline plus a thin orchestrator
 // with injected lookups. Fail-safe: existing clients are never routed; unknown
-// errors skip routing rather than guessing.
+// errors skip routing rather than guessing. Auto-close is a separate live-mode
+// mutation and fail-opens on DB/AI errors so a real demo prospect stays visible.
 
 import { normalizeEmailLower, normalizePhone10 } from "./keys";
+import { isNonDemoMeetingText } from "./live-demos";
 
 export const CLOSER_INBOXES = [
   "colin@grsfd.co",
@@ -26,12 +28,21 @@ export interface IncomingEmail {
   preview: string;
   body: string;
   headers: Record<string, string>;
+  conversationSubject?: string | null;
+  messageType?: string | null;
+  accountId?: string | null;
+  accountType?: string | null;
+  references?: string[];
+  externalId?: string | null;
+  ruleType?: string | null;
 }
 
 export interface BookedProspect {
   name: string;
   email: string | null;
   phone: string | null;
+  title?: string | null;
+  eventType?: string | null;
 }
 
 export interface ClientRecord {
@@ -56,7 +67,7 @@ export interface EmailFilterDecision {
 export type EmailFilterEnv = { [key: string]: string | undefined };
 
 const CLIENT_PATTERNS =
-  /\b(invoice|billing|stripe|quickbooks|receipt|onboarding|campaign (is )?live|your campaign|account manager|intercom|subscription|paused account|your listings? (are|is) live)\b/i;
+  /\b(invoice|billing|stripe|quickbooks|receipt|onboarding|campaign (is )?live|your campaign|account manager|intercom|subscription|paused account|paused campaigns?|your listings? (are|is) live)\b/i;
 
 const NOISE_FROM =
   /\b(indeed|upwork|linkedin|stripe\.com|quickbooks|intuit|noreply|no-reply|mailer-daemon|notifications?@)\b/i;
@@ -64,13 +75,33 @@ const NOISE_FROM =
 const NOISE_SUBJECT =
   /\b(invoice|receipt|payment received|your (stripe|quickbooks)|job alert|new applicant|newsletter|unsubscribe)\b/i;
 
+const HIRING_OR_OPS_PATTERNS =
+  /\b(sdrs?|sales development(?: representative)?|setter(?:s)?\s+(?:hiring|interview|application|recruit\w*)|account executive(?:s)?\s+(?:hiring|interview|application)|ae hiring|hiring|recruit(?:ing|ment)?|job applications?|new applications?|interviews?|group interviews?|docusign|exhibit\s*b|contractors?(?:\s+agreements?)?|contract negotiation|bank details?(?:\s+adjustment)?|payroll|w-?9|payouts?|stripe payout|farm mls-active scrub|paused campaigns?|weekly error digest|usage recap|new sub-account user added)\b/i;
+
 const CALENDLY_FROM = /calendly\.com$/i;
 
 const DEMO_HINT =
   /\b(demo|grassfed|reschedule|walkthrough|listing|showing|call with|zoom|meet)\b/i;
 
+const EMAIL_MESSAGE_TYPES = new Set(["email", "custom_email"]);
+
+const FAIL_OPEN_REASONS = new Set([
+  "client_lookup_failed",
+  "ai_failed",
+  "ai_inconclusive",
+  "unrecognized",
+  "not_closer_inbox",
+  "fail_safe",
+]);
+
 export function emailFilterEnabled(env: EmailFilterEnv = process.env): boolean {
   return env.MISSIVE_EMAIL_FILTER_ENABLED === "true";
+}
+
+/** Independent kill switch. Defaults on whenever the filter itself is live. */
+export function emailFilterAutoCloseEnabled(env: EmailFilterEnv = process.env): boolean {
+  if (!emailFilterEnabled(env)) return false;
+  return env.MISSIVE_EMAIL_FILTER_AUTO_CLOSE !== "false";
 }
 
 export function emailFilterAiKey(env: EmailFilterEnv = process.env): string | null {
@@ -118,6 +149,17 @@ export function isAutomatedNoise(email: IncomingEmail): boolean {
   return false;
 }
 
+export function looksLikeHiringOrOps(email: IncomingEmail): boolean {
+  const haystack = `${email.subject}\n${email.preview}\n${email.body}\n${email.conversationSubject || ""}`;
+  return HIRING_OR_OPS_PATTERNS.test(haystack);
+}
+
+export function isNonDemoBookedProspect(prospect: BookedProspect): boolean {
+  const text = `${prospect.name || ""} ${prospect.title || ""} ${prospect.eventType || ""}`;
+  if (isNonDemoMeetingText(text)) return true;
+  return /\b(contractor|group interviews?|interviews?)\b/i.test(text);
+}
+
 export function extractPhones(text: string): string[] {
   const found = new Set<string>();
   const re = /(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}/g;
@@ -149,6 +191,18 @@ export function namesMatch(a: string | null | undefined, b: string | null | unde
   return false;
 }
 
+export function fullNameAppearsInText(name: string | null | undefined, text: string): boolean {
+  const normalized = String(name ?? "")
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const parts = normalized.split(" ").filter(Boolean);
+  if (parts.length < 2) return false;
+  const hay = text.toLowerCase();
+  return hay.includes(parts[0]) && hay.includes(parts[parts.length - 1]);
+}
+
 export function matchBookedProspect(
   email: IncomingEmail,
   prospects: BookedProspect[]
@@ -159,10 +213,12 @@ export function matchBookedProspect(
   const calendly = !!(email.fromEmail && CALENDLY_FROM.test(email.fromEmail.split("@")[1] || ""));
 
   for (const prospect of prospects) {
+    if (isNonDemoBookedProspect(prospect)) continue;
     const prospectEmail = normalizeEmailLower(prospect.email);
     if (fromEmail && prospectEmail && fromEmail === prospectEmail) return prospect;
     if (calendly && prospectEmail && haystack.toLowerCase().includes(prospectEmail)) return prospect;
     if (namesMatch(email.fromName, prospect.name)) return prospect;
+    if (fullNameAppearsInText(prospect.name, haystack)) return prospect;
     const ten = normalizePhone10(prospect.phone);
     if (ten && phones.includes(ten)) return prospect;
   }
@@ -174,16 +230,36 @@ export function looksLikeClientOps(email: IncomingEmail): boolean {
   return CLIENT_PATTERNS.test(haystack);
 }
 
+function asString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((v): v is string => typeof v === "string" && v.length > 0);
+}
+
 export function parseIncomingEmailPayload(raw: unknown): IncomingEmail | null {
   if (!raw || typeof raw !== "object") return null;
   const root = raw as {
-    conversation?: { id?: string };
+    rule?: { type?: string };
+    conversation?: {
+      id?: string;
+      subject?: string | null;
+      account?: string | null;
+      account_type?: string | null;
+    };
     latest_message?: {
       id?: string;
       subject?: string;
       preview?: string;
       body?: string;
-      from_field?: { name?: string | null; address?: string | null };
+      type?: string;
+      account?: string | { id?: string; type?: string } | null;
+      account_type?: string | null;
+      external_id?: string | null;
+      references?: unknown;
+      from_field?: { name?: string | null; address?: string | null; id?: string | null };
       to_fields?: Array<{ address?: string | null }>;
       cc_fields?: Array<{ address?: string | null }>;
       headers?: Record<string, string> | Array<{ name?: string; value?: string }>;
@@ -206,6 +282,15 @@ export function parseIncomingEmailPayload(raw: unknown): IncomingEmail | null {
       .map((f) => normalizeEmailLower(f.address))
       .filter((v): v is string => !!v);
 
+  const accountObj = msg.account && typeof msg.account === "object" ? msg.account : null;
+  const accountId =
+    asString(typeof msg.account === "string" ? msg.account : accountObj?.id) ||
+    asString(root.conversation?.account);
+  const accountType =
+    asString(msg.account_type) ||
+    asString(accountObj?.type) ||
+    asString(root.conversation?.account_type);
+
   return {
     conversationId: typeof root.conversation?.id === "string" ? root.conversation.id : null,
     messageId: typeof msg.id === "string" ? msg.id : null,
@@ -217,7 +302,120 @@ export function parseIncomingEmailPayload(raw: unknown): IncomingEmail | null {
     preview: typeof msg.preview === "string" ? msg.preview : "",
     body: typeof msg.body === "string" ? msg.body : "",
     headers,
+    conversationSubject: asString(root.conversation?.subject),
+    messageType: asString(msg.type),
+    accountId,
+    accountType,
+    references: asStringArray(msg.references),
+    externalId: asString(msg.external_id),
+    ruleType: asString(root.rule?.type),
   };
+}
+
+export function isSendBlueOrCustomChannel(
+  email: IncomingEmail,
+  env: EmailFilterEnv = process.env
+): boolean {
+  const type = (email.messageType || "").toLowerCase();
+  if (type && !EMAIL_MESSAGE_TYPES.has(type)) return true;
+  const accountType = (email.accountType || "").toLowerCase();
+  if (accountType && accountType !== "email") return true;
+  const customId = env.MISSIVE_CUSTOM_CHANNEL_ID;
+  if (customId && email.accountId && email.accountId === customId) return true;
+  const refs = email.references || [];
+  if (refs.some((r) => r.startsWith("sb-group:") || r.startsWith("sb-msg:"))) return true;
+  const ext = email.externalId || "";
+  if (ext.startsWith("sb-msg:") || ext.startsWith("sb-group:")) return true;
+  const subject = `${email.conversationSubject || ""} ${email.subject || ""}`;
+  if (/\bsendblue\b/i.test(subject) || /\bsb-group:/i.test(subject)) return true;
+  if (email.ruleType && email.ruleType !== "incoming_email") return true;
+  return false;
+}
+
+/** Only confirmed email conversations may be auto-closed. Unknown channel = fail-open. */
+export function isClosableEmailConversation(
+  email: IncomingEmail,
+  env: EmailFilterEnv = process.env
+): boolean {
+  if (!email.conversationId) return false;
+  if (isSendBlueOrCustomChannel(email, env)) return false;
+  const type = (email.messageType || "").toLowerCase();
+  if (type && EMAIL_MESSAGE_TYPES.has(type)) return true;
+  if (email.fromEmail && email.fromEmail.includes("@")) return true;
+  if (email.ruleType === "incoming_email") return true;
+  return false;
+}
+
+export function shouldAutoCloseDecision(decision: EmailFilterDecision): boolean {
+  if (decision.action === "route_to_mia" || decision.action === "dry_run") return false;
+  if (FAIL_OPEN_REASONS.has(decision.reason)) return false;
+  if (decision.action === "exclude_client") return true;
+  if (decision.action === "skip_noise") return true;
+  if (decision.reason === "ai_not_demo") return true;
+  return false;
+}
+
+export function dryRunDisposition(decision: EmailFilterDecision): "would_route" | "would_close" | "would_leave_open" {
+  if (decision.action === "route_to_mia") return "would_route";
+  if (shouldAutoCloseDecision(decision)) return "would_close";
+  return "would_leave_open";
+}
+
+export interface EmailFilterMutations {
+  label(conversationId: string, labelId: string): Promise<boolean>;
+  close(conversationId: string): Promise<boolean>;
+}
+
+export interface ApplyEmailFilterResult {
+  labeled: boolean;
+  closed: boolean;
+  dryRun: boolean;
+  disposition: "route_to_mia" | "close" | "leave_open" | "would_route" | "would_close" | "would_leave_open";
+}
+
+export async function applyEmailFilterMutations(opts: {
+  live: boolean;
+  autoCloseEnabled: boolean;
+  decision: EmailFilterDecision;
+  email: IncomingEmail;
+  labelId?: string | null;
+  env?: EmailFilterEnv;
+  mutations: EmailFilterMutations;
+  log?: (message: string, extra?: Record<string, unknown>) => void;
+}): Promise<ApplyEmailFilterResult> {
+  const env = opts.env ?? process.env;
+  const log = opts.log ?? ((message, extra) => console.info(message, extra || {}));
+  const conversationId = opts.email.conversationId;
+
+  if (!opts.live) {
+    const disposition = dryRunDisposition(opts.decision);
+    log("missive email filter dry-run", {
+      disposition,
+      reason: opts.decision.reason,
+    });
+    return { labeled: false, closed: false, dryRun: true, disposition };
+  }
+
+  if (opts.decision.action === "route_to_mia") {
+    let labeled = false;
+    if (opts.labelId && conversationId) {
+      labeled = await opts.mutations.label(conversationId, opts.labelId);
+    }
+    return { labeled, closed: false, dryRun: false, disposition: "route_to_mia" };
+  }
+
+  const canClose =
+    opts.autoCloseEnabled &&
+    shouldAutoCloseDecision(opts.decision) &&
+    isClosableEmailConversation(opts.email, env) &&
+    !!conversationId;
+
+  if (!canClose) {
+    return { labeled: false, closed: false, dryRun: false, disposition: "leave_open" };
+  }
+
+  const closed = await opts.mutations.close(conversationId!);
+  return { labeled: false, closed, dryRun: false, disposition: "close" };
 }
 
 export async function decideEmailFilter(
@@ -248,6 +446,11 @@ export async function decideEmailFilter(
     }
   } catch {
     return { action: "exclude_client", reason: "client_lookup_failed" };
+  }
+
+  // Hiring / SDR / contractor / internal ops digests beat booked-prospect matching.
+  if (looksLikeHiringOrOps(email)) {
+    return { action: "skip_noise", reason: "hiring_or_ops" };
   }
 
   // Step 2 — exact & soft booked-prospect match.
@@ -313,6 +516,7 @@ export function buildAiTriagePrompt(email: IncomingEmail): string {
     "Answer JSON only: {\"route_to_mia\": true|false}.",
     "route_to_mia=true only if this could be a real estate agent / demo prospect writing about a call, reschedule, meeting link, listing, or Grassfed demo.",
     "route_to_mia=false if this is an EXISTING PAYING Grassfed client asking about their live campaigns, billing, onboarding, support, or account.",
+    "route_to_mia=false if this is SDR / setter / AE hiring, a job application, interview, contractor agreement, DocuSign, payroll, bank details, payout, or an internal operational digest.",
     "If it is genuine demo doubt, bias toward route_to_mia=true.",
     `From: ${email.fromName || ""} <${email.fromEmail || ""}>`,
     `Subject: ${email.subject}`,

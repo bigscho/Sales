@@ -9,6 +9,7 @@ import {
   AI_TRIAGE_TIMEOUT_MS,
   buildAiTriagePrompt,
   emailFilterAiKey,
+  isNonDemoBookedProspect,
   parseAiTriageResponse,
   type BookedProspect,
   type ClientRecord,
@@ -96,20 +97,29 @@ export function prodEmailFilterLookups(): EmailFilterLookups {
         where: {
           demoDate: { gte: start, lte: end },
         },
-        select: { prospectName: true, prospectEmail: true, prospectPhone: true },
+        select: {
+          prospectName: true,
+          prospectEmail: true,
+          prospectPhone: true,
+        },
         take: 500,
       }).catch(() => []);
       const out: BookedProspect[] = [];
       const seen = new Set<string>();
       for (const row of [...bookings, ...items]) {
-        const key = `${(row.prospectEmail || "").toLowerCase()}|${normalizePhone10(row.prospectPhone) || ""}|${row.prospectName.toLowerCase()}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({
+        const prospect: BookedProspect = {
           name: row.prospectName,
           email: row.prospectEmail,
           phone: row.prospectPhone,
-        });
+          title: row.prospectName,
+        };
+        // Drop SDR interviews, training, hiring, onboarding, and contractor
+        // meetings the same way the sidebar drops "Grassfed SDR Training".
+        if (isNonDemoBookedProspect(prospect)) continue;
+        const key = `${(row.prospectEmail || "").toLowerCase()}|${normalizePhone10(row.prospectPhone) || ""}|${row.prospectName.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(prospect);
       }
       return out;
     },
@@ -126,11 +136,19 @@ export async function enrichEmailFromMissive(email: IncomingEmail): Promise<Inco
       for (const [k, v] of Object.entries(msg.headers)) headers[k] = v;
     }
     const body = msg.body ? htmlToPlainText(msg.body) : email.body;
+    const references = [
+      ...(email.references || []),
+      ...(Array.isArray(msg.references) ? msg.references : []),
+    ];
     return {
       ...email,
       body: body || email.body,
       preview: email.preview || msg.preview || "",
       headers,
+      messageType: email.messageType || msg.type || null,
+      accountId: email.accountId || msg.account || null,
+      externalId: email.externalId || msg.external_id || null,
+      references: references.length ? [...new Set(references)] : email.references,
     };
   } catch {
     return email;

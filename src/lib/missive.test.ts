@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  closeConversation,
   discoverConversationForGroup,
   messagesBelongToGroup,
   missiveEnabled,
@@ -176,4 +177,31 @@ test("setConversationLabelsBatch reports merged conversation ids", async () => {
   };
   assert.deepEqual(body.conversations[0].add_shared_labels, ["lab1"]);
   assert.equal(body.conversations[0].organization, "org-1");
+});
+
+test("closeConversation PATCHes /v1/conversations/<id> with close:true and never uses a bare collection path", async () => {
+  const { impl, calls } = fakeFetch([
+    { status: 200, body: JSON.stringify({ conversations: [{ id: "conv-close-1" }] }) },
+  ]);
+  const result = await closeConversation("conv-close-1", ENV, impl);
+  assert.equal(result.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].init.method, "PATCH");
+  assert.equal(calls[0].url, "https://public.missiveapp.com/v1/conversations/conv-close-1");
+  assert.equal(calls[0].url.endsWith("/v1/conversations"), false);
+  const body = JSON.parse(String(calls[0].init.body)) as {
+    conversations: Array<{ id: string; close: boolean }>;
+  };
+  assert.deepEqual(body.conversations, [
+    { id: "conv-close-1", close: true, organization: "org-1" },
+  ]);
+});
+
+test("closeConversation encodes the conversation id in the path", async () => {
+  const { impl, calls } = fakeFetch([{ status: 200, body: "{}" }]);
+  await closeConversation("conv/with space", ENV, impl);
+  assert.equal(
+    calls[0].url,
+    "https://public.missiveapp.com/v1/conversations/conv%2Fwith%20space"
+  );
 });
