@@ -81,8 +81,19 @@ test("message payload shape: references, external_id, from/to orientation, no no
   assert.deepEqual(m.references, ["sb-group:grp1"]);
   assert.equal(m.external_id, "sb-msg:handle-1");
   assert.equal((m.from_field as { id: string }).id, "+14258706396");
+  assert.equal((m.from_field as { name: string }).name, "Daysi Quiles");
   assert.equal((m.to_fields as { id: string }[])[0].id, "+13137683591");
   assert.equal("notification" in m, false);
+
+  const titled = fakeFetch([{ status: 201 }]);
+  await postCustomChannelMessage(
+    { ...OPTS, conversationSubject: "Daysi Quiles · Demo" },
+    ENV,
+    titled.impl
+  );
+  const titledMsg = (JSON.parse(String(titled.calls[0].init.body)) as { messages: Record<string, unknown> })
+    .messages;
+  assert.equal(titledMsg.conversation_subject, "Daysi Quiles · Demo");
 
   const out = fakeFetch([{ status: 201 }]);
   await postCustomChannelMessage({ ...OPTS, outbound: true }, ENV, out.impl);

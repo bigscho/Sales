@@ -156,7 +156,12 @@ Show-rate rep work surface at `/confirmations` (role: `show_rate_rep` + admin). 
 - Slack incoming webhooks are unused (the app no longer posts to Slack). Safe to delete in Vercel: SLACK_WEBHOOK_URL, SLACK_CEO_WEBHOOK_URL, SLACK_SETTER_WEBHOOK_URL, SLACK_SHOWRATE_WEBHOOK_URL, SLACK_CLOSER_WEBHOOK_URL, SLACK_DATAVERIFICATION_WEBHOOK_URL, SLACK_NOSHOW_WEBHOOK_URL
 - RECONNECT_LIVE (unset/false = reconnect sequence full dry-run; "true" = real texts + Resend emails) — NOT YET SET
 - RESEND_API_KEY (reconnect emails; = grassfedlite Railway's SMTP_PASSWORD, send-restricted key; verified domain is grsfd.ai)
-- ANTHROPIC_API_KEY (UNUSED since the AI recap was cut 2026-09-29 — set in prod, harmless, safe to delete)
+- ANTHROPIC_API_KEY (UNUSED since the AI recap was cut 2026-09-29 — set in prod, harmless, safe to delete). The Missive email filter may reuse it for optional unknown-sender triage.
+- MISSIVE_BRIDGE_ENABLED + MISSIVE_API_TOKEN + MISSIVE_CUSTOM_CHANNEL_ID + MISSIVE_WEBHOOK_SECRET + MISSIVE_ORGANIZATION_ID + MISSIVE_SIDEBAR_TOKEN
+- MISSIVE_LABEL_TODAYS_DEMOS_ID + MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID + MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID
+- MISSIVE_EMAIL_FILTER_ENABLED ("true" = apply Mia demo-email labels; unset/false = dry-run decisions only)
+- MISSIVE_LABEL_MIA_DEMO_EMAIL_ID (shared label applied when the email filter routes a conversation to Mia)
+- MISSIVE_EMAIL_FILTER_AI_API_KEY (optional; falls back to ANTHROPIC_API_KEY or OPENAI_API_KEY)
 - RECONNECT_FROM_FALLBACK (optional from-address when the closer has no TeamMember.email; defaults to colin@grsfd.co)
 
 ## Reconnect Sequence (Sep 2026)

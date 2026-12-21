@@ -9,6 +9,7 @@ import { listLiveDemos, demoDaysAhead, type LiveDemoDisplay } from "./live-sync"
 import { upsertConfirmItems } from "./coordinator-items";
 import { normalizePhone10 } from "./keys";
 import { isNonDemoMeetingText } from "./live-demos";
+import { coordinatorConfirmStatus, isMiaConfirmed } from "./confirm-status";
 
 export interface SidebarDemoCard {
   itemId: string | null; // DemoCoordinatorItem id (null only in degraded pre-migration reads)
@@ -122,7 +123,11 @@ function toCard(
       (!stored?.lastSeenInboundAt || groupLastInbound > stored.lastSeenInboundAt),
     callAttempts: callLog.length,
     callLog,
-    confirmStatus: stored?.confirmStatus ?? "pending",
+    confirmStatus: coordinatorConfirmStatus({
+      storedConfirmStatus: stored?.confirmStatus ?? "pending",
+      inviteStatus: live?.inviteStatus ?? null,
+      demoStatus: live?.demoStatus ?? null,
+    }),
     notes: stored?.notes ?? null,
     sources: live?.sources ?? stored?.sources ?? [],
   };
@@ -132,8 +137,8 @@ function computeStats(items: SidebarDemoCard[]): DemosPayload["stats"] {
   const active = items.filter(
     (i) => i.confirmStatus !== "cancelled" && i.demoStatus !== "cancelled"
   );
-  const confirmed = active.filter((i) => i.confirmStatus === "confirmed");
-  const unconfirmed = active.filter((i) => i.confirmStatus !== "confirmed");
+  const confirmed = active.filter((i) => isMiaConfirmed(i.confirmStatus));
+  const unconfirmed = active.filter((i) => !isMiaConfirmed(i.confirmStatus));
   return {
     total: active.length,
     confirmed: confirmed.length,
@@ -163,6 +168,15 @@ export async function getDemosPayload(
     where: { kind: "confirm", listDateEt: ymd },
   });
   const storedByKey = new Map(stored.map((s) => [s.sourceKey, s]));
+  const storedBookingIds = stored.map((s) => s.bookingId).filter((id): id is string => !!id);
+  const inviteByBooking = new Map<string, string | null>();
+  if (storedBookingIds.length) {
+    const inviteRows = await prisma.booking.findMany({
+      where: { id: { in: storedBookingIds } },
+      select: { id: true, inviteStatus: true },
+    });
+    for (const row of inviteRows) inviteByBooking.set(row.id, row.inviteStatus);
+  }
   const groupIds = [
     ...new Set(
       [...forDay.map((i) => i.groupId), ...stored.map((s) => s.groupId)].filter(
@@ -193,9 +207,16 @@ export async function getDemosPayload(
     // Drop leaked internal meetings that were upserted before the filter
     // tightened (e.g. "Grassfed SDR Training — Day 1 Kickoff…").
     if (isNonDemoMeetingText(s.prospectName)) continue;
-    cards.push(
-      toCard(null, s, s.groupId ? (conversations.get(s.groupId) ?? null) : null, now)
+    const storedCard = toCard(
+      null,
+      s,
+      s.groupId ? (conversations.get(s.groupId) ?? null) : null,
+      now
     );
+    if (!storedCard.inviteStatus && s.bookingId) {
+      storedCard.inviteStatus = inviteByBooking.get(s.bookingId) ?? null;
+    }
+    cards.push(storedCard);
   }
 
   cards.sort((a, b) => {
