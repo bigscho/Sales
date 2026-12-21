@@ -1,9 +1,10 @@
 // POST /api/webhooks/missive-email-filter — Missive Incoming Email Rule target.
 // HMAC matches /api/webhooks/missive. Default is dry-run until
 // MISSIVE_EMAIL_FILTER_ENABLED=true. Fail-safe: errors acknowledge without
-// routing so a lookup blip never dumps client mail onto Mia. Live mode labels
-// matched demo mail and auto-closes rejected non-demo EMAIL conversations in
-// Missive only — never trash/delete, never touch Gmail, never close SendBlue.
+// routing so a lookup blip never dumps client mail onto Mia. Live mode is
+// label-only: matched demo mail gets the Demo Emails shared label. Rejected
+// mail is logged and left untouched. This webhook NEVER closes or archives
+// any conversation in Missive (closing would sync Archive back to Gmail).
 
 import { NextRequest, NextResponse } from "next/server";
 import { verifyMissiveSignature } from "@/lib/demo-coordinator/missive-webhook";
@@ -11,7 +12,6 @@ import {
   applyEmailFilterMutations,
   decideEmailFilter,
   emailFilterAiKey,
-  emailFilterAutoCloseEnabled,
   emailFilterEnabled,
   parseIncomingEmailPayload,
 } from "@/lib/demo-coordinator/email-filter";
@@ -20,7 +20,7 @@ import {
   enrichEmailFromMissive,
   prodEmailFilterLookups,
 } from "@/lib/demo-coordinator/email-filter-prod";
-import { closeConversation, setConversationLabelsBatch } from "@/lib/missive";
+import { setConversationLabelsBatch } from "@/lib/missive";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 20;
@@ -64,7 +64,6 @@ export async function POST(request: NextRequest) {
     const live = emailFilterEnabled();
     const applied = await applyEmailFilterMutations({
       live,
-      autoCloseEnabled: emailFilterAutoCloseEnabled(),
       decision,
       email: enriched,
       labelId: process.env.MISSIVE_LABEL_MIA_DEMO_EMAIL_ID,
@@ -74,10 +73,6 @@ export async function POST(request: NextRequest) {
             { id: conversationId, addSharedLabels: [labelId] },
           ]);
           return results[0]?.ok === true;
-        },
-        async close(conversationId) {
-          const result = await closeConversation(conversationId);
-          return result.ok;
         },
       },
     });
@@ -89,7 +84,6 @@ export async function POST(request: NextRequest) {
       decision: decision.action,
       reason: decision.reason,
       labeled: applied.labeled,
-      closed: applied.closed,
       disposition: applied.disposition,
     });
   } catch (err) {
@@ -97,14 +91,13 @@ export async function POST(request: NextRequest) {
       "missive email filter error:",
       err instanceof Error ? err.message : "error"
     );
-    // Fail-open: never auto-close on unexpected errors.
+    // Fail-open: never mutate Missive on unexpected errors.
     return json({
       ok: true,
       dryRun: !emailFilterEnabled(),
       action: "skip",
       reason: "fail_safe",
       labeled: false,
-      closed: false,
     });
   }
 }
@@ -114,6 +107,5 @@ export async function GET() {
     status: "ok",
     webhook: "missive-email-filter",
     enabled: emailFilterEnabled(),
-    autoClose: emailFilterAutoCloseEnabled(),
   });
 }

@@ -221,45 +221,6 @@ export async function getMissiveMessage(
   };
 }
 
-export interface CloseConversationResult {
-  ok: boolean;
-  status: number;
-}
-
-/**
- * Close one conversation for everyone with access.
- * Live Missive API: bare PATCH /v1/conversations returns 404 — the conversation
- * id MUST be in the URL path. Never trash or delete.
- */
-export async function closeConversation(
-  conversationId: string,
-  env: EnvLike = process.env,
-  fetchImpl: FetchLike = fetch
-): Promise<CloseConversationResult> {
-  if (!env.MISSIVE_API_TOKEN || !conversationId) return { ok: false, status: 0 };
-  const body = {
-    conversations: [
-      {
-        id: conversationId,
-        close: true,
-        ...(env.MISSIVE_ORGANIZATION_ID ? { organization: env.MISSIVE_ORGANIZATION_ID } : {}),
-      },
-    ],
-  };
-  try {
-    const res = await missiveFetch(
-      `/conversations/${encodeURIComponent(conversationId)}`,
-      { method: "PATCH", body: JSON.stringify(body) },
-      env,
-      fetchImpl
-    );
-    return { ok: res.ok, status: res.status };
-  } catch (err) {
-    console.error("missive close failed:", err instanceof Error ? err.message : "error");
-    return { ok: false, status: 0 };
-  }
-}
-
 /** Silently rename conversations so SendBlue threads show the lead name. */
 export async function updateConversationSubjects(
   updates: Array<{ id: string; subject: string }>,

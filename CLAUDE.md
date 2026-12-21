@@ -159,8 +159,7 @@ Show-rate rep work surface at `/confirmations` (role: `show_rate_rep` + admin). 
 - ANTHROPIC_API_KEY (UNUSED since the AI recap was cut 2026-09-29 — set in prod, harmless, safe to delete). The Missive email filter may reuse it for optional unknown-sender triage.
 - MISSIVE_BRIDGE_ENABLED + MISSIVE_API_TOKEN + MISSIVE_CUSTOM_CHANNEL_ID + MISSIVE_WEBHOOK_SECRET + MISSIVE_ORGANIZATION_ID + MISSIVE_SIDEBAR_TOKEN
 - MISSIVE_LABEL_TODAYS_DEMOS_ID + MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID + MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID
-- MISSIVE_EMAIL_FILTER_ENABLED ("true" = apply Mia demo-email labels and auto-close rejected non-demo email conversations in Missive; unset/false = dry-run decisions only)
-- MISSIVE_EMAIL_FILTER_AUTO_CLOSE (optional kill switch; unset = auto-close on whenever the filter is live; "false" = label demo mail only, never close)
+- MISSIVE_EMAIL_FILTER_ENABLED ("true" = apply the Mia Demo Emails shared label to matched demo mail only; rejected mail is logged and left untouched. This webhook NEVER closes or archives any Missive conversation. unset/false = dry-run decisions only)
 - MISSIVE_LABEL_MIA_DEMO_EMAIL_ID (shared label applied when the email filter routes a conversation to Mia)
 - MISSIVE_EMAIL_FILTER_AI_API_KEY (optional; falls back to ANTHROPIC_API_KEY or OPENAI_API_KEY)
 - RECONNECT_FROM_FALLBACK (optional from-address when the closer has no TeamMember.email; defaults to colin@grsfd.co)
