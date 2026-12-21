@@ -277,28 +277,41 @@ const S = {
     maxWidth: "100%",
     overflowX: "hidden" as const,
     padding: "8px 8px 24px",
+    color: "var(--missive-text-color-a)",
+    background: "var(--missive-background-color)",
+    minHeight: "100%",
   },
   card: {
-    border: "1px solid rgba(128,128,128,0.25)",
+    border: "1px solid var(--missive-light-border-color)",
     borderRadius: 8,
     padding: 8,
     marginBottom: 8,
-    background: "rgba(128,128,128,0.04)",
+    background: "var(--missive-conversation-list-background-color)",
   },
-  muted: { opacity: 0.65, fontSize: 12 },
+  muted: { color: "var(--missive-text-color-c)", fontSize: 12 },
   btn: {
     minHeight: 32,
     padding: "4px 10px",
     borderRadius: 6,
-    border: "1px solid rgba(128,128,128,0.35)",
-    background: "transparent",
+    border: "1px solid var(--missive-light-border-color)",
+    background: "var(--missive-light-active-color)",
     cursor: "pointer",
     fontSize: 12,
-    color: "inherit",
+    color: "var(--missive-text-color-a)",
   },
-  amber: { color: "#b45309" },
-  red: { color: "#dc2626" },
-  green: { color: "#16a34a" },
+  amber: { color: "var(--missive-orange-color)" },
+  red: { color: "var(--missive-red-color)" },
+  green: { color: "var(--missive-green-color)" },
+  input: {
+    width: "100%",
+    minHeight: 32,
+    fontSize: 12,
+    padding: "4px 8px",
+    borderRadius: 6,
+    border: "1px solid var(--missive-light-border-color)",
+    background: "var(--missive-light-active-color)",
+    color: "var(--missive-text-color-a)",
+  },
 };
 
 function Badge({
@@ -309,10 +322,16 @@ function Badge({
   tone?: "amber" | "red" | "green" | "muted";
 }) {
   const colors: Record<string, { bg: string; fg: string }> = {
-    amber: { bg: "rgba(245,158,11,0.15)", fg: "#b45309" },
-    red: { bg: "rgba(220,38,38,0.12)", fg: "#dc2626" },
-    green: { bg: "rgba(22,163,74,0.12)", fg: "#16a34a" },
-    muted: { bg: "rgba(128,128,128,0.12)", fg: "inherit" },
+    amber: { bg: "var(--missive-light-orange-color)", fg: "var(--missive-orange-color)" },
+    red: {
+      bg: "color-mix(in srgb, var(--missive-red-color) 18%, transparent)",
+      fg: "var(--missive-red-color)",
+    },
+    green: {
+      bg: "color-mix(in srgb, var(--missive-green-color) 18%, transparent)",
+      fg: "var(--missive-green-color)",
+    },
+    muted: { bg: "var(--missive-token-background-color)", fg: "var(--missive-text-color-b)" },
   };
   const c = colors[tone || "muted"];
   return (
@@ -393,7 +412,7 @@ function CallPills({
             marginTop: 4,
             padding: 6,
             borderRadius: 6,
-            background: "rgba(128,128,128,0.08)",
+            background: "var(--missive-token-background-color)",
           }}
         >
           {ALL_OUTCOMES.map((o) => (
@@ -468,9 +487,9 @@ function Notes({
           fontSize: 12,
           padding: "4px 6px",
           borderRadius: 6,
-          border: "1px solid rgba(128,128,128,0.25)",
-          background: "transparent",
-          color: "inherit",
+          border: "1px solid var(--missive-light-border-color)",
+          background: "var(--missive-light-active-color)",
+          color: "var(--missive-text-color-a)",
           resize: "vertical",
         }}
         onChange={(e) => {
@@ -575,7 +594,7 @@ function DemoCard({
                 width: 8,
                 height: 8,
                 borderRadius: 4,
-                background: "#2563eb",
+                background: "var(--missive-blue-color)",
                 marginRight: 5,
               }}
             />
@@ -724,10 +743,10 @@ function PassHeader({ data, now }: { data: DemosPayload; now: Date }) {
         position: "sticky",
         top: 0,
         zIndex: 5,
-        background: "var(--missive-background-color, inherit)",
+        background: "var(--missive-background-color)",
         paddingBottom: 6,
         marginBottom: 4,
-        borderBottom: "1px solid rgba(128,128,128,0.2)",
+        borderBottom: "1px solid var(--missive-light-border-color)",
       }}
     >
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", fontSize: 11 }}>
@@ -740,7 +759,7 @@ function PassHeader({ data, now }: { data: DemosPayload; now: Date }) {
                 padding: "1px 6px",
                 borderRadius: 4,
                 ...(active
-                  ? { background: "rgba(37,99,235,0.15)", fontWeight: 600 }
+                  ? { background: "var(--missive-light-blue-color)", fontWeight: 600 }
                   : { opacity: 0.6 }),
               }}
             >
@@ -759,12 +778,12 @@ function PassHeader({ data, now }: { data: DemosPayload; now: Date }) {
         style={{
           height: 5,
           borderRadius: 3,
-          background: "rgba(128,128,128,0.2)",
+          background: "var(--missive-token-background-color)",
           marginTop: 4,
           overflow: "hidden",
         }}
       >
-        <div style={{ width: `${pct}%`, height: "100%", background: "#16a34a" }} />
+        <div style={{ width: `${pct}%`, height: "100%", background: "var(--missive-green-color)" }} />
       </div>
       {minutes >= 17 * 60 && (
         <div style={{ ...S.muted, marginTop: 4 }}>
@@ -909,7 +928,7 @@ function RescheduleCard({
             marginTop: 6,
             padding: 6,
             borderRadius: 6,
-            background: "rgba(22,163,74,0.1)",
+            background: "color-mix(in srgb, var(--missive-green-color) 16%, transparent)",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
@@ -1221,9 +1240,11 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
 
   if (error === "migration_pending") {
     return (
-      <div style={S.card}>
-        <b>Setup not finished</b>
-        <div style={S.muted}>Database migration pending — ask an admin to apply it.</div>
+      <div className="missive-sidebar" style={S.page}>
+        <div style={S.card}>
+          <b>Setup not finished</b>
+          <div style={S.muted}>Database migration pending — ask an admin to apply it.</div>
+        </div>
       </div>
     );
   }
@@ -1262,10 +1283,10 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
     .sort((a, b) => (a.demoDate || "").localeCompare(b.demoDate || ""));
 
   return (
-    <div style={S.page}>
+    <div className="missive-sidebar" style={S.page}>
       {/* ── Pinned Current Thread Match ── */}
       {thread && (
-        <div style={{ ...S.card, borderColor: "rgba(37,99,235,0.5)" }}>
+        <div style={{ ...S.card, borderColor: "var(--missive-blue-color)" }}>
           {thread.matched && thread.prospect ? (
             <>
               <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
@@ -1296,7 +1317,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
                     marginTop: 4,
                     padding: "4px 6px",
                     borderRadius: 6,
-                    background: "rgba(220,38,38,0.12)",
+                    background: "color-mix(in srgb, var(--missive-red-color) 16%, transparent)",
                     ...S.red,
                     fontSize: 12,
                     fontWeight: 600,
@@ -1361,7 +1382,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
               ...S.btn,
               flex: 1,
               fontWeight: tab === key ? 700 : 400,
-              background: tab === key ? "rgba(37,99,235,0.12)" : "transparent",
+              background: tab === key ? "var(--missive-light-blue-color)" : "var(--missive-light-active-color)",
             }}
             onClick={() => setTab(key)}
           >
@@ -1409,7 +1430,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
               type="date"
               value={confirms.day}
               onChange={(e) => e.target.value && setDay(e.target.value)}
-              style={{ ...S.btn, width: 36, padding: 2 }}
+              style={{ ...S.btn, ...S.input, width: 36, padding: 2, minHeight: 32 }}
               aria-label="Pick date"
             />
           </div>
@@ -1422,14 +1443,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search name, phone, email, address…"
             style={{
-              width: "100%",
-              minHeight: 32,
-              fontSize: 12,
-              padding: "4px 8px",
-              borderRadius: 6,
-              border: "1px solid rgba(128,128,128,0.3)",
-              background: "transparent",
-              color: "inherit",
+              ...S.input,
               marginBottom: 4,
             }}
           />
@@ -1596,16 +1610,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
                 value={addQuery}
                 onChange={(e) => setAddQuery(e.target.value)}
                 placeholder="Search demos (today → +7 days)…"
-                style={{
-                  width: "100%",
-                  minHeight: 32,
-                  fontSize: 12,
-                  padding: "4px 8px",
-                  borderRadius: 6,
-                  border: "1px solid rgba(128,128,128,0.3)",
-                  background: "transparent",
-                  color: "inherit",
-                }}
+                style={S.input}
               />
               {addResults.map((r) => (
                 <button
@@ -1705,7 +1710,7 @@ export function SidebarClient() {
 
   if (expired) {
     return (
-      <div style={{ ...S.page }}>
+      <div className="missive-sidebar" style={{ ...S.page }}>
         <div style={S.card}>
           <b>Session expired</b>
           <div style={S.muted}>Reload the sidebar to sign back in.</div>
@@ -1723,11 +1728,15 @@ export function SidebarClient() {
     );
   }
   if (auth.phase === "loading") {
-    return <div style={{ ...S.page, ...S.muted }}>Loading…</div>;
+    return (
+      <div className="missive-sidebar" style={{ ...S.page, ...S.muted }}>
+        Loading…
+      </div>
+    );
   }
   if (auth.phase === "denied" || !api) {
     return (
-      <div style={S.page}>
+      <div className="missive-sidebar" style={S.page}>
         <div style={S.card}>
           <b>Not signed in</b>
           <div style={S.muted}>

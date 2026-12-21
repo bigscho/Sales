@@ -6,6 +6,7 @@ import {
   dedupeGcalAcrossCalendars,
   flagSameDayDuplicates,
   groupFor,
+  isNonDemoMeetingText,
   keepCalendlyEvent,
   keepGcalEvent,
   matchBooking,
@@ -102,6 +103,72 @@ test("non-Calendly GCal event without demo markers needs a gcal_sync booking mat
   });
   assert.equal(keepGcalEvent(ev, new Set()), false);
   assert.equal(keepGcalEvent(ev, new Set(["gev-x"])), true);
+});
+
+test("Grassfed SDR Training kickoff is not a demo even with an external attendee", () => {
+  const ev = gcal({
+    eventId: "gev-sdr-training",
+    summary: "Grassfed SDR Training — Day 1 Kickoff & Tech Onboarding",
+    description: "",
+    isCalendly: false,
+    startTime: "2026-12-21T13:30:00.000Z", // 8:30 AM ET
+    externalAttendeeEmails: ["trainee@example.com"],
+    prospectName: "Grassfed SDR Training — Day 1 Kickoff & Tech Onboarding",
+    prospectEmail: "trainee@example.com",
+    internalAttendeeCount: 4,
+  });
+  assert.equal(isNonDemoMeetingText(ev.summary), true);
+  assert.equal(keepGcalEvent(ev, new Set()), false);
+  // A stale gcal_sync booking id must not resurrect an internal meeting.
+  assert.equal(keepGcalEvent(ev, new Set(["gev-sdr-training"])), false);
+  assert.equal(keepCalendlyEvent(ev.summary), false);
+});
+
+test("internal GCal meetings with operational titles stay off the coordinator list", () => {
+  const titles = [
+    "SDR interview — Alex",
+    "Recruiting screen with Jordan",
+    "Monday standup",
+    "Team sync",
+    "Colin / Matthew 1:1",
+    "Payroll review",
+    "Vendor billing call",
+    "Legal review",
+    "Podcast recording",
+    "Sales coaching",
+    "Internal onboarding",
+  ];
+  for (const summary of titles) {
+    const ev = gcal({
+      eventId: `gev-${summary}`,
+      summary,
+      description: "",
+      isCalendly: false,
+      externalAttendeeEmails: ["guest@example.com"],
+    });
+    assert.equal(keepGcalEvent(ev, new Set()), false, summary);
+  }
+});
+
+test("Calendly-marked GCal copy of an onboarding event is dropped", () => {
+  const ev = gcal({
+    summary: "Danielle and Colin Schofield",
+    description: "Event Name\nGrassfed: Onboarding (video call)",
+    isCalendly: true,
+  });
+  assert.equal(keepGcalEvent(ev, new Set()), false);
+});
+
+test("crowded internal GCal meetings without demo markers are dropped", () => {
+  const ev = gcal({
+    eventId: "gev-allhands",
+    summary: "Grassfed weekly meeting",
+    description: "",
+    isCalendly: false,
+    externalAttendeeEmails: ["guest@example.com"],
+    internalAttendeeCount: 5,
+  });
+  assert.equal(keepGcalEvent(ev, new Set()), false);
 });
 
 test("cancelled, Canceled:-renamed, all-day, declined, internal-only, reconnect events drop", () => {
