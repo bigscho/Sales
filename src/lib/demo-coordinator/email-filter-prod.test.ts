@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseIncomingEmailPayload, type IncomingEmail } from "./email-filter";
-import { enrichEmailFromMissive, type EnrichEmailDeps } from "./email-filter-prod";
+import {
+  EMAIL_FILTER_ANTHROPIC_MODEL,
+  emailFilterUsesAnthropic,
+  parseIncomingEmailPayload,
+  type IncomingEmail,
+} from "./email-filter";
+import { classifyUnknownEmail, enrichEmailFromMissive, type EnrichEmailDeps } from "./email-filter-prod";
 
 function stubEmail(over: Partial<IncomingEmail> = {}): IncomingEmail {
   return {
@@ -29,7 +34,11 @@ test("conversation-only payloads fetch the latest Missive message before classif
   const deps: EnrichEmailDeps = {
     async listConversationMessages(conversationId) {
       calls.push(`list:${conversationId}`);
-      return [{ id: "m-latest" }, { id: "m-older" }];
+      return [
+        { id: "m-custom", type: "custom_text" },
+        { id: "m-latest", type: "email" },
+        { id: "m-older", type: "email" },
+      ];
     },
     async getMessage(messageId) {
       calls.push(`get:${messageId}`);
@@ -128,4 +137,77 @@ test("enrichment keeps webhook fields when they are already present", async () =
   assert.equal(enriched.subject, "Webhook subject");
   assert.equal(enriched.preview, "Webhook preview");
   assert.match(enriched.body, /Fetched body/);
+});
+
+test("fetched from_field fills a partial payload and overrides no author fallback", async () => {
+  const parsed = parseIncomingEmailPayload({
+    conversation: {
+      id: "c-partial",
+      authors: [{ name: "Colin Schofield", address: "colin@grsfd.co" }],
+    },
+    latest_message: "m-partial",
+  });
+  assert.equal(parsed?.fromEmail, null);
+  const deps: EnrichEmailDeps = {
+    async listConversationMessages() {
+      return [];
+    },
+    async getMessage() {
+      return {
+        id: "m-partial",
+        subject: "Can we reschedule?",
+        preview: "Tomorrow",
+        body: "<p>Debra Carpluk</p>",
+        type: "email",
+        from_field: { name: "Debra Carpluk", address: "debra@example.com" },
+        to_fields: [{ address: "colin@grsfd.co" }],
+        cc_fields: [],
+      };
+    },
+  };
+  const enriched = await enrichEmailFromMissive(parsed!, deps);
+  assert.equal(enriched.fromEmail, "debra@example.com");
+  assert.equal(enriched.fromName, "Debra Carpluk");
+  assert.notEqual(enriched.fromEmail, "colin@grsfd.co");
+});
+
+test("classifyUnknownEmail uses Haiku 4.5 for sk-ant keys and logs HTTP failures", async () => {
+  assert.equal(emailFilterUsesAnthropic("sk-ant-api-key", {}), true);
+  assert.equal(emailFilterUsesAnthropic("sk-openai", { ANTHROPIC_API_KEY: "sk-openai" }), true);
+  assert.equal(emailFilterUsesAnthropic("sk-openai", {}), false);
+  assert.equal(EMAIL_FILTER_ANTHROPIC_MODEL, "claude-haiku-4-5-20251001");
+
+  const prev = globalThis.fetch;
+  const logs: unknown[][] = [];
+  const orig = console.error;
+  console.error = (...args: unknown[]) => {
+    logs.push(args);
+  };
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ error: { type: "not_found_error" } }), { status: 404 })) as typeof fetch;
+  try {
+    const verdict = await classifyUnknownEmail(
+      {
+        conversationId: "c",
+        messageId: "m",
+        fromEmail: "agent@example.com",
+        fromName: "Agent",
+        toEmails: ["colin@grsfd.co"],
+        ccEmails: [],
+        subject: "Demo?",
+        preview: "Can we move it?",
+        body: "",
+        headers: {},
+      },
+      { MISSIVE_EMAIL_FILTER_AI_API_KEY: "sk-ant-test" } as unknown as NodeJS.ProcessEnv
+    );
+    assert.equal(verdict, null);
+    const payload = logs[0]?.[1] as { status?: number; errorType?: string; provider?: string };
+    assert.equal(payload?.status, 404);
+    assert.equal(payload?.errorType, "not_found_error");
+    assert.equal(payload?.provider, "anthropic");
+  } finally {
+    globalThis.fetch = prev;
+    console.error = orig;
+  }
 });

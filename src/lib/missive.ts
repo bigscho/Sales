@@ -153,6 +153,7 @@ export async function postCustomChannelMessage(
 
 export interface MissiveMessageSummary {
   id?: string;
+  type?: string | null;
   external_id?: string | null;
   references?: string[] | null;
 }
@@ -227,7 +228,14 @@ export async function getMissiveMessage(
     env,
     fetchImpl
   );
-  if (!res.ok) return null;
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    console.error("missive message fetch failed:", {
+      status: res.status,
+      body: errText.slice(0, 300),
+    });
+    return null;
+  }
   const data = (await res.json().catch(() => null)) as {
     messages?: Record<string, unknown> | Array<Record<string, unknown>>;
   } | null;
@@ -296,9 +304,24 @@ export async function getConversationMessages(
     env,
     fetchImpl
   );
-  if (!res.ok) return [];
-  const data = (await res.json().catch(() => null)) as { messages?: MissiveMessageSummary[] } | null;
-  return Array.isArray(data?.messages) ? data!.messages! : [];
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    console.error("missive conversation messages failed:", {
+      status: res.status,
+      body: errText.slice(0, 300),
+    });
+    return [];
+  }
+  const data = (await res.json().catch(() => null)) as {
+    messages?: Array<MissiveMessageSummary & { type?: unknown }>;
+  } | null;
+  if (!Array.isArray(data?.messages)) return [];
+  return data.messages.map((m) => ({
+    id: m.id,
+    type: typeof m.type === "string" ? m.type : null,
+    external_id: m.external_id ?? null,
+    references: m.references ?? null,
+  }));
 }
 
 /** True when any message in the list belongs to this SendBlue group. */
@@ -395,9 +418,17 @@ export async function setConversationLabelsBatch(
         env,
         fetchImpl
       );
+      let errBody = "";
       const data = res.ok
         ? ((await res.json().catch(() => null)) as { conversations?: { id?: string }[] } | null)
         : null;
+      if (!res.ok) {
+        errBody = await res.text().catch(() => "");
+        console.error("missive label batch failed:", {
+          status: res.status,
+          body: errBody.slice(0, 300),
+        });
+      }
       const returned = Array.isArray(data?.conversations) ? data!.conversations! : [];
       for (let j = 0; j < batch.length; j++) {
         results.push({

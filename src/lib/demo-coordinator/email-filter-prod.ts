@@ -8,9 +8,12 @@ import { normalizeEmailLower, normalizePhone10 } from "./keys";
 import {
   AI_TRIAGE_TIMEOUT_MS,
   buildAiTriagePrompt,
+  EMAIL_FILTER_ANTHROPIC_MODEL,
   emailFilterAiKey,
+  emailFilterUsesAnthropic,
   isNonDemoBookedProspect,
   parseAiTriageResponse,
+  personNameLookupForms,
   type BookedProspect,
   type ClientRecord,
   type EmailFilterLookups,
@@ -31,13 +34,22 @@ export function prodEmailFilterLookups(): EmailFilterLookups {
     async findClientByEmail(email) {
       const normalized = normalizeEmailLower(email);
       if (!normalized) return null;
-      const deal = await prisma.deal.findFirst({
-        where: {
-          prospectEmail: { equals: normalized, mode: "insensitive" },
-          status: { in: CLIENT_DEAL_STATUSES },
-        },
-        select: { prospectName: true, prospectEmail: true, status: true },
-      });
+      const [deal, payment] = await Promise.all([
+        prisma.deal.findFirst({
+          where: {
+            prospectEmail: { equals: normalized, mode: "insensitive" },
+            status: { in: CLIENT_DEAL_STATUSES },
+          },
+          select: { prospectName: true, prospectEmail: true, status: true },
+        }),
+        prisma.payment.findFirst({
+          where: {
+            customerEmail: { equals: normalized, mode: "insensitive" },
+            status: { in: CLIENT_PAYMENT_STATUSES },
+          },
+          select: { customerEmail: true, customerName: true },
+        }),
+      ]);
       if (deal) {
         return {
           email: deal.prospectEmail,
@@ -45,13 +57,6 @@ export function prodEmailFilterLookups(): EmailFilterLookups {
           reason: `existing_client_deal_${deal.status}`,
         };
       }
-      const payment = await prisma.payment.findFirst({
-        where: {
-          customerEmail: { equals: normalized, mode: "insensitive" },
-          status: { in: CLIENT_PAYMENT_STATUSES },
-        },
-        select: { customerEmail: true, customerName: true },
-      });
       if (payment) {
         return {
           email: payment.customerEmail,
@@ -62,15 +67,25 @@ export function prodEmailFilterLookups(): EmailFilterLookups {
       return null;
     },
     async findClientByName(name) {
-      const trimmed = name.trim();
-      if (trimmed.length < 5 || !trimmed.includes(" ")) return null;
-      const deal = await prisma.deal.findFirst({
-        where: {
-          prospectName: { equals: trimmed, mode: "insensitive" },
-          status: { in: CLIENT_DEAL_STATUSES },
-        },
-        select: { prospectName: true, prospectEmail: true, status: true },
-      });
+      const forms = personNameLookupForms(name);
+      if (forms.length === 0) return null;
+      const nameWhere = forms.map((form) => ({
+        equals: form,
+        mode: "insensitive" as const,
+      }));
+      const [deal, mrr] = await Promise.all([
+        prisma.deal.findFirst({
+          where: {
+            OR: nameWhere.map((prospectName) => ({ prospectName })),
+            status: { in: CLIENT_DEAL_STATUSES },
+          },
+          select: { prospectName: true, prospectEmail: true, status: true },
+        }),
+        prisma.mrrEvent.findFirst({
+          where: { OR: nameWhere.map((clientName) => ({ clientName })) },
+          select: { clientName: true },
+        }),
+      ]);
       if (deal) {
         return {
           email: deal.prospectEmail,
@@ -78,10 +93,6 @@ export function prodEmailFilterLookups(): EmailFilterLookups {
           reason: `existing_client_deal_${deal.status}`,
         };
       }
-      const mrr = await prisma.mrrEvent.findFirst({
-        where: { clientName: { equals: trimmed, mode: "insensitive" } },
-        select: { clientName: true },
-      });
       if (mrr) {
         return { email: null, name: mrr.clientName, reason: "existing_client_mrr" };
       }
@@ -89,26 +100,39 @@ export function prodEmailFilterLookups(): EmailFilterLookups {
     },
     async findBookedProspects(now) {
       const start = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
-      const end = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000);
-      const bookings = await prisma.booking.findMany({
-        where: {
-          supersededAt: null,
-          demoDate: { gte: start, lte: end },
-        },
-        select: { prospectName: true, prospectEmail: true, prospectPhone: true },
-        take: 500,
-      });
-      const items = await prisma.demoCoordinatorItem.findMany({
-        where: {
-          demoDate: { gte: start, lte: end },
-        },
-        select: {
-          prospectName: true,
-          prospectEmail: true,
-          prospectPhone: true,
-        },
-        take: 500,
-      }).catch(() => []);
+      const end = new Date(now.getTime() + 45 * 24 * 60 * 60 * 1000);
+      const recentCancel = new Date(now.getTime() - 48 * 60 * 60 * 1000);
+      const [bookings, items] = await Promise.all([
+        prisma.booking.findMany({
+          where: {
+            demoDate: { gte: start, lte: end },
+            OR: [{ supersededAt: null }, { supersededAt: { gte: recentCancel } }],
+          },
+          select: { prospectName: true, prospectEmail: true, prospectPhone: true },
+          orderBy: [{ demoDate: "asc" }, { id: "asc" }],
+          take: 500,
+        }),
+        prisma.demoCoordinatorItem
+          .findMany({
+            where: {
+              demoDate: { gte: start, lte: end },
+            },
+            select: {
+              prospectName: true,
+              prospectEmail: true,
+              prospectPhone: true,
+            },
+            orderBy: [{ demoDate: "asc" }, { id: "asc" }],
+            take: 500,
+          })
+          .catch((err: unknown) => {
+            console.error(
+              "missive email filter coordinator items lookup failed:",
+              err instanceof Error ? err.message : "error"
+            );
+            return [];
+          }),
+      ]);
       const out: BookedProspect[] = [];
       const seen = new Set<string>();
       for (const row of [...bookings, ...items]) {
@@ -135,7 +159,7 @@ export interface EnrichEmailDeps {
   getMessage(messageId: string): Promise<MissiveMessageDetail | null>;
   listConversationMessages(
     conversationId: string
-  ): Promise<Array<{ id?: string }>>;
+  ): Promise<Array<{ id?: string; type?: string | null }>>;
 }
 
 function emailsFromFields(fields?: MissiveAddressField[] | null): string[] {
@@ -167,12 +191,10 @@ function mergeFetchedMessage(
   return {
     ...email,
     messageId: email.messageId || (typeof msg.id === "string" ? msg.id : null),
-    fromEmail: preferFetched
-      ? fetchedFrom || email.fromEmail
-      : email.fromEmail || fetchedFrom,
-    fromName: preferFetched
-      ? fetchedFromName || email.fromName
-      : email.fromName || fetchedFromName,
+    // Webhook from_field wins. Fetch fills a missing sender (authors are never
+    // copied onto fromEmail, so a closer address cannot poison the prospect).
+    fromEmail: email.fromEmail || fetchedFrom,
+    fromName: email.fromName || fetchedFromName,
     toEmails: preferFetched
       ? fetchedTo.length
         ? fetchedTo
@@ -216,14 +238,27 @@ export async function enrichEmailFromMissive(
     let messageId = email.messageId;
     if (!messageId && email.conversationId) {
       const messages = await deps.listConversationMessages(email.conversationId);
-      const latestId = messages.find((m) => typeof m.id === "string" && m.id)?.id;
-      if (latestId) messageId = latestId;
+      const latestEmail = messages.find(
+        (m) => typeof m.id === "string" && m.id && (m.type || "").toLowerCase() === "email"
+      );
+      const latestAny = messages.find((m) => typeof m.id === "string" && m.id);
+      messageId = latestEmail?.id || latestAny?.id || null;
     }
     if (!messageId) return email;
     const msg = await deps.getMessage(messageId);
-    if (!msg) return { ...email, messageId };
+    if (!msg) {
+      console.error("missive email filter enrich missed message", {
+        hasConversationId: !!email.conversationId,
+        hasMessageId: true,
+      });
+      return { ...email, messageId };
+    }
     return mergeFetchedMessage({ ...email, messageId }, msg, preferFetched);
-  } catch {
+  } catch (err) {
+    console.error(
+      "missive email filter enrich failed:",
+      err instanceof Error ? err.message : "error"
+    );
     return email;
   }
 }
@@ -238,7 +273,7 @@ export async function classifyUnknownEmail(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), AI_TRIAGE_TIMEOUT_MS);
   try {
-    if (env.ANTHROPIC_API_KEY && key === env.ANTHROPIC_API_KEY) {
+    if (emailFilterUsesAnthropic(key, env)) {
       const res = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: {
@@ -247,13 +282,16 @@ export async function classifyUnknownEmail(
           "anthropic-version": "2023-06-01",
         },
         body: JSON.stringify({
-          model: "claude-3-5-haiku-latest",
+          model: EMAIL_FILTER_ANTHROPIC_MODEL,
           max_tokens: 40,
           messages: [{ role: "user", content: prompt }],
         }),
         signal: controller.signal,
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        await logAiTriageFailure("anthropic", res);
+        return null;
+      }
       const data = (await res.json()) as { content?: Array<{ text?: string }> };
       return parseAiTriageResponse(data.content?.[0]?.text || "");
     }
@@ -271,16 +309,43 @@ export async function classifyUnknownEmail(
       }),
       signal: controller.signal,
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await logAiTriageFailure("openai", res);
+      return null;
+    }
     const data = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
     };
     return parseAiTriageResponse(data.choices?.[0]?.message?.content || "");
-  } catch {
+  } catch (err) {
+    const name = err instanceof Error ? err.name : "error";
+    console.error("missive email filter ai triage failed:", {
+      timeout: name === "AbortError" || name === "TimeoutError",
+      errorType: name,
+    });
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function logAiTriageFailure(provider: "anthropic" | "openai", res: Response): Promise<void> {
+  const body = await res.text().catch(() => "");
+  let errorType: string | null = null;
+  try {
+    const parsed = JSON.parse(body) as {
+      error?: { type?: string; code?: string };
+      type?: string;
+    };
+    errorType = parsed.error?.type || parsed.error?.code || parsed.type || null;
+  } catch {
+    errorType = null;
+  }
+  console.error("missive email filter ai triage failed:", {
+    provider,
+    status: res.status,
+    errorType,
+  });
 }
 
 export type { ClientRecord };

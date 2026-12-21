@@ -6,6 +6,7 @@
 
 import { normalizeEmailLower, normalizePhone10 } from "./keys";
 import { isNonDemoMeetingText } from "./live-demos";
+import { parseInternalGroups } from "@/lib/confirmations/internal-group";
 
 export const CLOSER_INBOXES = [
   "colin@grsfd.co",
@@ -14,7 +15,12 @@ export const CLOSER_INBOXES = [
   "admin@grassfed.tech",
 ] as const;
 
-export const INTERNAL_DOMAINS = ["grsfd.co", "grassfed.tech"] as const;
+export const INTERNAL_DOMAINS = ["grsfd.co", "grassfed.tech", "grsfd.ai"] as const;
+
+/** Closer / Grassfed line numbers that must never match a prospect by phone. */
+export const BUILTIN_INTERNAL_PHONES = ["7742758299"] as const;
+
+export const EMAIL_FILTER_ANTHROPIC_MODEL = "claude-haiku-4-5-20251001";
 
 export type EmailFilterAction = "route_to_mia" | "exclude_client" | "skip_noise" | "skip" | "dry_run";
 
@@ -32,6 +38,8 @@ export interface IncomingEmail {
   conversationSubject?: string | null;
   messageType?: string | null;
   accountId?: string | null;
+  /** Mailbox address when the Missive account object includes one (BCC/alias). */
+  accountEmail?: string | null;
   accountType?: string | null;
   references?: string[];
   externalId?: string | null;
@@ -68,10 +76,10 @@ export interface EmailFilterDecision {
 export type EmailFilterEnv = { [key: string]: string | undefined };
 
 const CLIENT_PATTERNS =
-  /\b(invoice|billing|stripe|quickbooks|receipt|onboarding|campaign (is )?live|your campaign|account manager|intercom|subscription|paused account|paused campaigns?|your listings? (are|is) live)\b/i;
+  /\b(invoice|billing|stripe|quickbooks|receipt|onboarding|campaign (is )?live|your campaign|account manager|intercom|subscription|paused account|paused campaigns?|your listings? (are|is) live|card on file|grassfedlite|email campaigns?|last campaigns?|bright mls|mls)\b/i;
 
 const NOISE_FROM =
-  /\b(indeed|upwork|linkedin|stripe\.com|quickbooks|intuit|noreply|no-reply|mailer-daemon|notifications?@)\b/i;
+  /\b(indeed|upwork|linkedin|stripe\.com|quickbooks|intuit|fireflies\.ai|trellus\.ai|trellusai\.com|zapmail-mailers\.com|godaddy\.com|spotlightpixel\.com|noreply|no-reply|donotreply|do-not-reply|mailer-daemon|notifications?@)\b/i;
 
 const NOISE_SUBJECT =
   /\b(invoice|receipt|payment received|your (stripe|quickbooks)|job alert|new applicant|newsletter|unsubscribe)\b/i;
@@ -81,13 +89,24 @@ const HIRING_OR_OPS_PATTERNS =
 
 const CALENDLY_FROM = /calendly\.com$/i;
 
-const DEMO_HINT =
-  /\b(demo|grassfed|reschedule|walkthrough|listing|showing|call with|zoom|meet)\b/i;
+const GOOGLE_CALENDAR_FROM = "calendar-notification@google.com";
+
+/** Routine notices Mia should not see. Actionable declines/cancels/updates stay. */
+const ROUTINE_CALENDAR_SUBJECT =
+  /^\s*(accepted\s*:|new event\s*:)|\bdemo booked!?|\breconfirmed\b|\baction items\b/i;
+
+const ACTIONABLE_CALENDAR_SUBJECT =
+  /^\s*(declined\s*:|cancell?ed\s*:|updated(?:\s+invitation)?\s*:|tentative\s*:)/i;
 
 const EMAIL_MESSAGE_TYPES = new Set(["email", "custom_email"]);
 
 export function emailFilterEnabled(env: EmailFilterEnv = process.env): boolean {
   return env.MISSIVE_EMAIL_FILTER_ENABLED === "true";
+}
+
+export function emailFilterUsesAnthropic(key: string, env: EmailFilterEnv = process.env): boolean {
+  if (key.startsWith("sk-ant-")) return true;
+  return !!env.ANTHROPIC_API_KEY && key === env.ANTHROPIC_API_KEY;
 }
 
 export function emailFilterAiKey(env: EmailFilterEnv = process.env): string | null {
@@ -104,10 +123,40 @@ export function isCloserInbox(email: string | null | undefined): boolean {
   return !!normalized && (CLOSER_INBOXES as readonly string[]).includes(normalized);
 }
 
-export function hitsCloserInbox(email: IncomingEmail): boolean {
-  const recipients = [...email.toEmails, ...email.ccEmails];
-  if (recipients.length === 0) return true; // rule is already scoped to the 4 inboxes
-  return recipients.some((addr) => isCloserInbox(addr));
+function headerAddresses(email: IncomingEmail): string[] {
+  const names = ["delivered-to", "x-original-to", "envelope-to", "x-forwarded-to"];
+  const out: string[] = [];
+  for (const name of names) {
+    const value = headerValue(email.headers, name);
+    if (!value) continue;
+    for (const part of value.split(",")) {
+      const normalized = normalizeEmailLower(part);
+      if (normalized) out.push(normalized);
+    }
+  }
+  return out;
+}
+
+function configuredCloserAccountIds(env: EmailFilterEnv): Set<string> {
+  return new Set(
+    (env.MISSIVE_CLOSER_ACCOUNT_IDS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+}
+
+export function hitsCloserInbox(
+  email: IncomingEmail,
+  env: EmailFilterEnv = process.env
+): boolean {
+  const recipients = [...email.toEmails, ...email.ccEmails, ...headerAddresses(email)];
+  if (recipients.some((addr) => isCloserInbox(addr))) return true;
+  if (isCloserInbox(email.accountEmail) || isCloserInbox(email.accountId)) return true;
+  if (email.accountId && configuredCloserAccountIds(env).has(email.accountId)) return true;
+  // Empty recipients: the Missive rule is already scoped to the closer inboxes.
+  if (email.toEmails.length === 0 && email.ccEmails.length === 0) return true;
+  return false;
 }
 
 export function isInternalTeamEmail(email: string | null | undefined): boolean {
@@ -125,19 +174,64 @@ export function headerValue(headers: Record<string, string>, name: string): stri
   return null;
 }
 
-export function isAutomatedNoise(email: IncomingEmail): boolean {
+export function isCalendarOrCalendlySender(email: IncomingEmail): boolean {
+  const from = normalizeEmailLower(email.fromEmail);
+  if (!from) return false;
+  if (from === GOOGLE_CALENDAR_FROM) return true;
+  return CALENDLY_FROM.test(from.split("@")[1] || "");
+}
+
+export function isAutomatedMarketingSender(email: IncomingEmail): boolean {
+  if (isCalendarOrCalendlySender(email)) return true;
   const from = `${email.fromEmail || ""} ${email.fromName || ""}`;
   if (NOISE_FROM.test(from) || NOISE_SUBJECT.test(email.subject)) return true;
   if (headerValue(email.headers, "list-unsubscribe")) return true;
   const precedence = (headerValue(email.headers, "precedence") || "").toLowerCase();
   if (precedence === "bulk" || precedence === "list" || precedence === "junk") return true;
+  return false;
+}
+
+export function isAutomatedNoise(email: IncomingEmail): boolean {
+  if (isCalendarOrCalendlySender(email)) return false;
+  if (isAutomatedMarketingSender(email)) return true;
   if (isInternalTeamEmail(email.fromEmail)) return true;
   return false;
 }
 
-export function looksLikeHiringOrOps(email: IncomingEmail): boolean {
-  const haystack = `${email.subject}\n${email.preview}\n${email.body}\n${email.conversationSubject || ""}`;
+export function calendarNoticeText(email: IncomingEmail): string {
+  return `${email.subject || ""}\n${email.preview || ""}`;
+}
+
+export function isRoutineCalendarNotice(email: IncomingEmail): boolean {
+  return ROUTINE_CALENDAR_SUBJECT.test(calendarNoticeText(email));
+}
+
+export function isActionableCalendarNotice(email: IncomingEmail): boolean {
+  return ACTIONABLE_CALENDAR_SUBJECT.test(calendarNoticeText(email));
+}
+
+export function looksLikeHiringOrOps(
+  email: IncomingEmail,
+  opts: { includeBody?: boolean } = {}
+): boolean {
+  const haystack = opts.includeBody
+    ? `${email.subject}\n${email.preview}\n${email.body}\n${email.conversationSubject || ""}`
+    : `${email.subject}\n${email.preview}\n${email.conversationSubject || ""}`;
   return HIRING_OR_OPS_PATTERNS.test(haystack);
+}
+
+export function internalPhoneSet(env: EmailFilterEnv = process.env): Set<string> {
+  const set = new Set<string>(BUILTIN_INTERNAL_PHONES);
+  const parsed = parseInternalGroups(env.SENDBLUE_INTERNAL_GROUPS);
+  for (const group of parsed.groups) {
+    for (const phone of group.phones) {
+      const ten = normalizePhone10(phone);
+      if (ten) set.add(ten);
+    }
+  }
+  const line = normalizePhone10(env.SENDBLUE_LINE_NUMBER);
+  if (line) set.add(line);
+  return set;
 }
 
 export function isNonDemoBookedProspect(prospect: BookedProspect): boolean {
@@ -156,17 +250,31 @@ export function extractPhones(text: string): string[] {
   return [...found];
 }
 
+/** "Last, First" → "first last". Letters and spaces only. */
+export function normalizePersonName(name: string | null | undefined): string {
+  let s = String(name ?? "")
+    .toLowerCase()
+    .replace(/[^a-z,\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const comma = s.match(/^([a-z]+(?:\s+[a-z]+)*)\s*,\s*([a-z]+(?:\s+[a-z]+)*)$/);
+  if (comma) s = `${comma[2]} ${comma[1]}`;
+  return s.replace(/,/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/** Exact and "Last, First" forms for client-name lookups. */
+export function personNameLookupForms(name: string | null | undefined): string[] {
+  const normalized = normalizePersonName(name);
+  const parts = normalized.split(" ").filter(Boolean);
+  if (parts.length < 2 || normalized.length < 5) return [];
+  const first = parts[0];
+  const last = parts.slice(1).join(" ");
+  return [...new Set([normalized, `${last}, ${first}`])];
+}
+
 export function namesMatch(a: string | null | undefined, b: string | null | undefined): boolean {
-  const na = String(a ?? "")
-    .toLowerCase()
-    .replace(/[^a-z\s]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const nb = String(b ?? "")
-    .toLowerCase()
-    .replace(/[^a-z\s]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  const na = normalizePersonName(a);
+  const nb = normalizePersonName(b);
   if (!na || !nb) return false;
   if (na === nb) return true;
   const pa = na.split(" ");
@@ -177,38 +285,78 @@ export function namesMatch(a: string | null | undefined, b: string | null | unde
   return false;
 }
 
-export function fullNameAppearsInText(name: string | null | undefined, text: string): boolean {
-  const normalized = String(name ?? "")
-    .toLowerCase()
-    .replace(/[^a-z\s]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const parts = normalized.split(" ").filter(Boolean);
-  if (parts.length < 2) return false;
-  const hay = text.toLowerCase();
-  return hay.includes(parts[0]) && hay.includes(parts[parts.length - 1]);
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export function matchBookedProspect(
+export function fullNameAppearsInText(name: string | null | undefined, text: string): boolean {
+  const parts = normalizePersonName(name).split(" ").filter(Boolean);
+  if (parts.length < 2) return false;
+  const first = parts[0];
+  const last = parts[parts.length - 1];
+  if (first === last) return false;
+  if (first.length <= 2 || last.length <= 2) return false;
+  const firstRe = escapeRegExp(first);
+  const lastRe = escapeRegExp(last);
+  const adjacent = new RegExp(`\\b${firstRe}(?:\\s+\\w+)?\\s+${lastRe}\\b`, "i");
+  const flipped = new RegExp(`\\b${lastRe}\\s*,\\s*${firstRe}\\b`, "i");
+  return adjacent.test(text) || flipped.test(text);
+}
+
+function prospectPhonesInEmail(email: IncomingEmail, blocked: Set<string>): string[] {
+  const haystack = `${email.subject}\n${email.preview}\n${email.body}`;
+  return extractPhones(haystack).filter((ten) => !blocked.has(ten));
+}
+
+export function matchBookedProspectExact(
   email: IncomingEmail,
-  prospects: BookedProspect[]
+  prospects: BookedProspect[],
+  env: EmailFilterEnv = process.env
 ): BookedProspect | null {
   const fromEmail = normalizeEmailLower(email.fromEmail);
-  const haystack = `${email.subject}\n${email.preview}\n${email.body}`;
-  const phones = extractPhones(haystack);
-  const calendly = !!(email.fromEmail && CALENDLY_FROM.test(email.fromEmail.split("@")[1] || ""));
+  const haystack = `${email.subject}\n${email.preview}\n${email.body}`.toLowerCase();
+  const blockedPhones = internalPhoneSet(env);
+  const phones = prospectPhonesInEmail(email, blockedPhones);
+  const calendly =
+    isCalendarOrCalendlySender(email) && CALENDLY_FROM.test((email.fromEmail || "").split("@")[1] || "");
 
   for (const prospect of prospects) {
     if (isNonDemoBookedProspect(prospect)) continue;
     const prospectEmail = normalizeEmailLower(prospect.email);
     if (fromEmail && prospectEmail && fromEmail === prospectEmail) return prospect;
-    if (calendly && prospectEmail && haystack.toLowerCase().includes(prospectEmail)) return prospect;
-    if (namesMatch(email.fromName, prospect.name)) return prospect;
-    if (fullNameAppearsInText(prospect.name, haystack)) return prospect;
+    if (calendly && prospectEmail && haystack.includes(prospectEmail)) return prospect;
     const ten = normalizePhone10(prospect.phone);
-    if (ten && phones.includes(ten)) return prospect;
+    if (ten && !blockedPhones.has(ten) && phones.includes(ten)) return prospect;
   }
   return null;
+}
+
+export function matchBookedProspectSoft(
+  email: IncomingEmail,
+  prospects: BookedProspect[]
+): BookedProspect | null {
+  // Automated and marketing senders never match a prospect by a name in the body.
+  const allowBodyName = !isAutomatedMarketingSender(email) && !isInternalTeamEmail(email.fromEmail);
+  const subjectPreview = `${email.subject}\n${email.preview}`;
+  for (const prospect of prospects) {
+    if (isNonDemoBookedProspect(prospect)) continue;
+    if (namesMatch(email.fromName, prospect.name)) return prospect;
+    if (isCalendarOrCalendlySender(email)) {
+      if (fullNameAppearsInText(prospect.name, subjectPreview)) return prospect;
+      continue;
+    }
+    if (!allowBodyName) continue;
+    if (fullNameAppearsInText(prospect.name, `${subjectPreview}\n${email.body}`)) return prospect;
+  }
+  return null;
+}
+
+export function matchBookedProspect(
+  email: IncomingEmail,
+  prospects: BookedProspect[],
+  env: EmailFilterEnv = process.env
+): BookedProspect | null {
+  return matchBookedProspectExact(email, prospects, env) || matchBookedProspectSoft(email, prospects);
 }
 
 export function looksLikeClientOps(email: IncomingEmail): boolean {
@@ -298,19 +446,6 @@ function parseHeaders(
   return headers;
 }
 
-function conversationAuthor(conversation: MissiveWebhookConversation | undefined): {
-  email: string | null;
-  name: string | null;
-} {
-  const authors = Array.isArray(conversation?.authors) ? conversation!.authors! : [];
-  for (const author of authors) {
-    const email = normalizeEmailLower(author?.address);
-    const name = typeof author?.name === "string" && author.name.trim() ? author.name.trim() : null;
-    if (email || name) return { email, name };
-  }
-  return { email: null, name: null };
-}
-
 /**
  * Non-PII snapshot of a webhook body for skip logs. Keys and booleans only —
  * never subjects, addresses, previews, or bodies.
@@ -347,16 +482,29 @@ function pickWebhookMessage(root: MissiveWebhookRoot): MissiveWebhookMessage | n
   );
 }
 
+function accountEmailOf(account: unknown): string | null {
+  if (typeof account === "string") return normalizeEmailLower(account);
+  const rec = asRecord(account);
+  if (!rec) return null;
+  for (const key of ["email", "address", "email_address"]) {
+    const value = rec[key];
+    if (typeof value === "string") {
+      const email = normalizeEmailLower(value);
+      if (email) return email;
+    }
+  }
+  return null;
+}
+
 function emptyIncomingEmail(
   conversation: MissiveWebhookConversation | undefined,
   ruleType: string | null
 ): IncomingEmail {
-  const author = conversationAuthor(conversation);
   return {
     conversationId: typeof conversation?.id === "string" ? conversation.id : null,
     messageId: null,
-    fromEmail: author.email,
-    fromName: author.name,
+    fromEmail: null,
+    fromName: null,
     toEmails: [],
     ccEmails: [],
     subject: asString(conversation?.latest_message_subject) || "",
@@ -366,6 +514,7 @@ function emptyIncomingEmail(
     conversationSubject: asString(conversation?.subject),
     messageType: null,
     accountId: asString(conversation?.account),
+    accountEmail: accountEmailOf(conversation?.account),
     accountType: asString(conversation?.account_type),
     references: [],
     externalId: null,
@@ -399,13 +548,12 @@ export function parseIncomingEmailPayload(raw: unknown): IncomingEmail | null {
     asString(msg.account_type) ||
     asString(accountObj?.type) ||
     asString(conversation?.account_type);
-  const author = conversationAuthor(conversation);
 
   return {
     conversationId,
     messageId: typeof msg.id === "string" ? msg.id : null,
-    fromEmail: normalizeEmailLower(msg.from_field?.address) || author.email,
-    fromName: msg.from_field?.name?.trim() || author.name,
+    fromEmail: normalizeEmailLower(msg.from_field?.address),
+    fromName: msg.from_field?.name?.trim() || null,
     toEmails: collectAddresses(msg.to_fields),
     ccEmails: collectAddresses(msg.cc_fields),
     subject:
@@ -418,6 +566,7 @@ export function parseIncomingEmailPayload(raw: unknown): IncomingEmail | null {
     conversationSubject: asString(conversation?.subject),
     messageType: asString(msg.type),
     accountId,
+    accountEmail: accountEmailOf(msg.account) || accountEmailOf(conversation?.account),
     accountType,
     references: asStringArray(msg.references),
     externalId: asString(msg.external_id),
@@ -504,6 +653,18 @@ export async function applyEmailFilterMutations(opts: {
   return { labeled: false, dryRun: false, disposition: "leave_open" };
 }
 
+function calendarNoticeDecision(email: IncomingEmail): EmailFilterDecision | null {
+  if (!isCalendarOrCalendlySender(email)) return null;
+  const text = `${email.subject}\n${email.preview}\n${email.body}\n${email.conversationSubject || ""}`;
+  if (isNonDemoMeetingText(text)) {
+    return { action: "skip_noise", reason: "calendly_non_demo" };
+  }
+  if (!isActionableCalendarNotice(email) || isRoutineCalendarNotice(email)) {
+    return { action: "skip_noise", reason: "routine_calendar_notice" };
+  }
+  return null;
+}
+
 export async function decideEmailFilter(
   email: IncomingEmail,
   lookups: EmailFilterLookups,
@@ -517,7 +678,7 @@ export async function decideEmailFilter(
     return { action: "skip", reason: "sendblue_or_custom_channel" };
   }
 
-  if (!hitsCloserInbox(email)) {
+  if (!hitsCloserInbox(email, opts.env ?? process.env)) {
     return { action: "skip", reason: "not_closer_inbox" };
   }
 
@@ -535,43 +696,74 @@ export async function decideEmailFilter(
         return { action: "exclude_client", reason: byName.reason || "existing_client_name" };
       }
     }
-  } catch {
+  } catch (err) {
+    console.error(
+      "missive email filter client lookup failed:",
+      err instanceof Error ? err.message : "error"
+    );
     return { action: "exclude_client", reason: "client_lookup_failed" };
   }
 
-  // Hiring / SDR / contractor / internal ops digests beat booked-prospect matching.
-  if (looksLikeHiringOrOps(email)) {
-    return { action: "skip_noise", reason: "hiring_or_ops" };
+  // Internal team mail and automated noise run before any prospect match.
+  // Calendar and Calendly senders are whitelisted so declines still classify.
+  if (isAutomatedNoise(email)) {
+    return { action: "skip_noise", reason: "automated_noise" };
   }
 
-  // Step 2 — exact & soft booked-prospect match.
   let prospects: BookedProspect[] = [];
   try {
     prospects = await lookups.findBookedProspects(opts.now ?? new Date());
-  } catch {
+  } catch (err) {
+    console.error(
+      "missive email filter booked prospect lookup failed:",
+      err instanceof Error ? err.message : "error"
+    );
     prospects = [];
   }
-  const booked = matchBookedProspect(email, prospects);
-  if (booked) {
+
+  const env = opts.env ?? process.env;
+  const exact = matchBookedProspectExact(email, prospects, env);
+  if (exact) {
+    const blocked = calendarNoticeDecision(email);
+    if (blocked) return blocked;
     return {
       action: "route_to_mia",
       reason: "booked_prospect_match",
-      matchedProspect: booked.name,
+      matchedProspect: exact.name,
     };
   }
 
-  // Calendly demo notifications that did not match a stored booking still skip
-  // unless the preview looks like a demo — handled as prospect match above.
-  if (email.fromEmail && CALENDLY_FROM.test(email.fromEmail.split("@")[1] || "")) {
-    if (DEMO_HINT.test(`${email.subject} ${email.preview}`)) {
-      return { action: "route_to_mia", reason: "calendly_demo_notification" };
-    }
-    return { action: "skip_noise", reason: "calendly_non_demo" };
+  // Calendar/Calendly notices are classified before hiring keywords in the
+  // subject ("SDR", "training") can swallow a decline or a non-demo cancel.
+  if (isCalendarOrCalendlySender(email)) {
+    const blocked = calendarNoticeDecision(email);
+    if (blocked) return blocked;
   }
 
-  // Step 3 — automated noise.
-  if (isAutomatedNoise(email)) {
-    return { action: "skip_noise", reason: "automated_noise" };
+  // Exact email/phone already returned. Remaining senders are unmatched, so
+  // hiring language in the body counts. Subject and preview always count.
+  if (looksLikeHiringOrOps(email, { includeBody: true })) {
+    return { action: "skip_noise", reason: "hiring_or_ops" };
+  }
+
+  const soft = matchBookedProspectSoft(email, prospects);
+  if (soft) {
+    const blocked = calendarNoticeDecision(email);
+    if (blocked) return blocked;
+    return {
+      action: "route_to_mia",
+      reason: "booked_prospect_match",
+      matchedProspect: soft.name,
+    };
+  }
+
+  if (isCalendarOrCalendlySender(email)) {
+    const blocked = calendarNoticeDecision(email);
+    if (blocked) return blocked;
+    if (isActionableCalendarNotice(email)) {
+      return { action: "route_to_mia", reason: "calendly_demo_notification" };
+    }
+    return { action: "skip_noise", reason: "routine_calendar_notice" };
   }
 
   // Remaining human mail that looks like live-client ops (esp. admin@) is excluded
@@ -591,7 +783,11 @@ export async function decideEmailFilter(
         return { action: "skip", reason: "ai_not_demo", usedAi: true };
       }
       return { action: "skip", reason: "ai_inconclusive", usedAi: true };
-    } catch {
+    } catch (err) {
+      console.error(
+        "missive email filter ai triage failed:",
+        err instanceof Error ? err.message : "error"
+      );
       return { action: "skip", reason: "ai_failed", usedAi: true };
     }
   }

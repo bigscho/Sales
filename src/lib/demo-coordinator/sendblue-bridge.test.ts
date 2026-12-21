@@ -26,6 +26,7 @@ interface Harness {
   backfills: Array<{ id: string; handle: string }>;
   postResult: { ok: boolean; status: number; conversationId: string | null };
   enabled: boolean;
+  demoLinked: boolean;
   conversationId: string | null;
 }
 
@@ -39,12 +40,14 @@ function harness(over: Partial<Pick<Harness, "enabled" | "conversationId">> = {}
     backfills: [],
     postResult: { ok: true, status: 201, conversationId: null },
     enabled: over.enabled ?? true,
+    demoLinked: true,
     conversationId: over.conversationId ?? null,
     deps: null as unknown as BridgeDeps,
   };
   h.deps = {
     enabled: () => h.enabled,
     now: () => NOW,
+    isDemoLinked: async () => h.demoLinked,
     db: {
       async findOutboundByHandle(handle) {
         return h.outboundByHandle.get(handle) ?? null;
@@ -109,8 +112,22 @@ test("kill switch: disabled bridge does nothing", async () => {
   assert.equal(h.posts.length, 0);
 });
 
+test("non-demo groups are not forwarded even when they are not internal coaching chats", async () => {
+  const h = harness();
+  h.demoLinked = false;
+  const r = await processSendblueForMissive(
+    inbound({ content: "Please pause the campaign" }),
+    { internal: false },
+    h.deps
+  );
+  assert.equal(r.action, "not_demo_skipped");
+  assert.equal(h.posts.length, 0);
+  assert.equal(h.forwarded.size, 0);
+});
+
 test("brand-new internal coaching group is never forwarded on its first message", async () => {
   const h = harness();
+  h.demoLinked = false;
   const r = await processSendblueForMissive(inbound(), { internal: true }, h.deps);
   assert.equal(r.action, "internal_skipped");
   assert.equal(h.posts.length, 0);
