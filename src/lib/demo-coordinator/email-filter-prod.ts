@@ -16,7 +16,12 @@ import {
   type EmailFilterLookups,
   type IncomingEmail,
 } from "./email-filter";
-import { getMissiveMessage } from "@/lib/missive";
+import {
+  getConversationMessages,
+  getMissiveMessage,
+  type MissiveAddressField,
+  type MissiveMessageDetail,
+} from "@/lib/missive";
 
 const CLIENT_DEAL_STATUSES = ["closed_won", "held"];
 const CLIENT_PAYMENT_STATUSES = ["succeeded", "partially_refunded"];
@@ -126,30 +131,98 @@ export function prodEmailFilterLookups(): EmailFilterLookups {
   };
 }
 
-export async function enrichEmailFromMissive(email: IncomingEmail): Promise<IncomingEmail> {
-  if (!email.messageId) return email;
+export interface EnrichEmailDeps {
+  getMessage(messageId: string): Promise<MissiveMessageDetail | null>;
+  listConversationMessages(
+    conversationId: string
+  ): Promise<Array<{ id?: string }>>;
+}
+
+function emailsFromFields(fields?: MissiveAddressField[] | null): string[] {
+  return (fields || [])
+    .map((f) => normalizeEmailLower(f.address))
+    .filter((v): v is string => !!v);
+}
+
+function mergeFetchedMessage(
+  email: IncomingEmail,
+  msg: MissiveMessageDetail,
+  preferFetched: boolean
+): IncomingEmail {
+  const headers = { ...email.headers };
+  if (msg.headers) {
+    for (const [k, v] of Object.entries(msg.headers)) headers[k] = v;
+  }
+  const fetchedBody = msg.body ? htmlToPlainText(msg.body) : "";
+  const references = [
+    ...(email.references || []),
+    ...(Array.isArray(msg.references) ? msg.references : []),
+  ];
+  const fetchedFrom = normalizeEmailLower(msg.from_field?.address);
+  const fetchedFromName = msg.from_field?.name?.trim() || null;
+  const fetchedTo = emailsFromFields(msg.to_fields);
+  const fetchedCc = emailsFromFields(msg.cc_fields);
+  const fetchedSubject = typeof msg.subject === "string" ? msg.subject : "";
+  const fetchedPreview = msg.preview || "";
+  return {
+    ...email,
+    messageId: email.messageId || (typeof msg.id === "string" ? msg.id : null),
+    fromEmail: preferFetched
+      ? fetchedFrom || email.fromEmail
+      : email.fromEmail || fetchedFrom,
+    fromName: preferFetched
+      ? fetchedFromName || email.fromName
+      : email.fromName || fetchedFromName,
+    toEmails: preferFetched
+      ? fetchedTo.length
+        ? fetchedTo
+        : email.toEmails
+      : email.toEmails.length
+        ? email.toEmails
+        : fetchedTo,
+    ccEmails: preferFetched
+      ? fetchedCc.length
+        ? fetchedCc
+        : email.ccEmails
+      : email.ccEmails.length
+        ? email.ccEmails
+        : fetchedCc,
+    subject: preferFetched
+      ? fetchedSubject || email.subject
+      : email.subject || fetchedSubject,
+    body: fetchedBody || email.body,
+    preview: preferFetched
+      ? fetchedPreview || email.preview
+      : email.preview || fetchedPreview,
+    headers,
+    messageType: email.messageType || msg.type || null,
+    accountId: email.accountId || msg.account || null,
+    externalId: email.externalId || msg.external_id || null,
+    references: references.length ? [...new Set(references)] : email.references,
+  };
+}
+
+const defaultEnrichDeps: EnrichEmailDeps = {
+  getMessage: (messageId) => getMissiveMessage(messageId),
+  listConversationMessages: (conversationId) => getConversationMessages(conversationId),
+};
+
+export async function enrichEmailFromMissive(
+  email: IncomingEmail,
+  deps: EnrichEmailDeps = defaultEnrichDeps
+): Promise<IncomingEmail> {
   try {
-    const msg = await getMissiveMessage(email.messageId);
-    if (!msg) return email;
-    const headers = { ...email.headers };
-    if (msg.headers) {
-      for (const [k, v] of Object.entries(msg.headers)) headers[k] = v;
+    const preferFetched = !email.messageId;
+    let messageId = email.messageId;
+    if (!messageId && email.conversationId) {
+      const messages = await deps.listConversationMessages(email.conversationId);
+      const latestId = messages.find((m) => typeof m.id === "string" && m.id)?.id;
+      if (latestId) messageId = latestId;
     }
-    const body = msg.body ? htmlToPlainText(msg.body) : email.body;
-    const references = [
-      ...(email.references || []),
-      ...(Array.isArray(msg.references) ? msg.references : []),
-    ];
-    return {
-      ...email,
-      body: body || email.body,
-      preview: email.preview || msg.preview || "",
-      headers,
-      messageType: email.messageType || msg.type || null,
-      accountId: email.accountId || msg.account || null,
-      externalId: email.externalId || msg.external_id || null,
-      references: references.length ? [...new Set(references)] : email.references,
-    };
+    if (!messageId) return email;
+    const msg = await deps.getMessage(messageId);
+    if (!msg) return { ...email, messageId };
+    return mergeFetchedMessage({ ...email, messageId }, msg, preferFetched);
   } catch {
     return email;
   }

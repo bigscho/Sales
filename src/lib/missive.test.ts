@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   discoverConversationForGroup,
+  getMissiveMessage,
   messagesBelongToGroup,
   missiveEnabled,
   postCustomChannelMessage,
@@ -158,6 +159,34 @@ test("discoverConversationForGroup gives up past the 14-day bound", async () => 
   const id = await discoverConversationForGroup("grp1", new Set(), ENV, impl, now);
   assert.equal(id, null);
   assert.equal(calls.length, 1); // never fetched c1's messages
+});
+
+test("getMissiveMessage returns from/to/cc/subject for email-filter enrichment", async () => {
+  const { impl, calls } = fakeFetch([
+    {
+      status: 200,
+      body: JSON.stringify({
+        messages: {
+          id: "m1",
+          subject: "Declined: Rich Gailey",
+          preview: "Rich declined",
+          body: "<p>Rich Gailey declined this invitation.</p>",
+          type: "email",
+          from_field: { name: "Google Calendar", address: "calendar-notification@google.com" },
+          to_fields: [{ name: "Colin", address: "colin@grsfd.co" }],
+          cc_fields: [{ address: "matthew@grsfd.co" }],
+          headers: { "List-Unsubscribe": "<mailto:unsub@example.com>" },
+        },
+      }),
+    },
+  ]);
+  const msg = await getMissiveMessage("m1", ENV, impl);
+  assert.equal(msg?.id, "m1");
+  assert.equal(msg?.subject, "Declined: Rich Gailey");
+  assert.equal(msg?.from_field?.address, "calendar-notification@google.com");
+  assert.equal(msg?.to_fields?.[0]?.address, "colin@grsfd.co");
+  assert.equal(msg?.cc_fields?.[0]?.address, "matthew@grsfd.co");
+  assert.match(calls[0].url, /\/messages\/m1$/);
 });
 
 test("setConversationLabelsBatch reports merged conversation ids", async () => {

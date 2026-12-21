@@ -10,6 +10,7 @@ import {
   looksLikeHiringOrOps,
   matchBookedProspect,
   parseAiTriageResponse,
+  emailFilterPayloadDiagnostics,
   parseIncomingEmailPayload,
   type BookedProspect,
   type EmailFilterLookups,
@@ -176,6 +177,93 @@ test("payload parser reads Missive incoming-email webhook shape", () => {
   assert.equal(parsed?.fromEmail, "jane@example.com");
   assert.equal(parsed?.conversationId, "c1");
   assert.deepEqual(parsed?.toEmails, ["admin@grassfed.tech"]);
+});
+
+test("payload parser accepts root.message (custom-channel / alternate Missive shape)", () => {
+  const parsed = parseIncomingEmailPayload({
+    rule: { type: "incoming_email" },
+    conversation: { id: "c-msg" },
+    message: {
+      id: "m-msg",
+      subject: "Declined: Rich Gailey",
+      preview: "Rich Gailey declined",
+      from_field: { name: "Google Calendar", address: "calendar-notification@google.com" },
+      to_fields: [{ address: "colin@grsfd.co" }],
+      cc_fields: [{ address: "matthew@grsfd.co" }],
+    },
+  });
+  assert.equal(parsed?.conversationId, "c-msg");
+  assert.equal(parsed?.messageId, "m-msg");
+  assert.equal(parsed?.fromEmail, "calendar-notification@google.com");
+  assert.deepEqual(parsed?.toEmails, ["colin@grsfd.co"]);
+  assert.deepEqual(parsed?.ccEmails, ["matthew@grsfd.co"]);
+  assert.equal(parsed?.ruleType, "incoming_email");
+});
+
+test("payload parser accepts conversation.latest_message", () => {
+  const parsed = parseIncomingEmailPayload({
+    conversation: {
+      id: "c-nested",
+      subject: "Thread",
+      latest_message: {
+        id: "m-nested",
+        subject: "Canceled: Demo",
+        from_field: { name: "Debra Carpluk", address: "debra@example.com" },
+        to_fields: [{ address: "admin@grassfed.tech" }],
+      },
+    },
+  });
+  assert.equal(parsed?.conversationId, "c-nested");
+  assert.equal(parsed?.messageId, "m-nested");
+  assert.equal(parsed?.fromEmail, "debra@example.com");
+  assert.equal(parsed?.subject, "Canceled: Demo");
+});
+
+test("payload parser accepts conversation-only fallback payloads", () => {
+  const parsed = parseIncomingEmailPayload({
+    rule: { type: "incoming_email" },
+    conversation: {
+      id: "c-only",
+      subject: "Demo tomorrow",
+      latest_message_subject: "Re: Demo tomorrow",
+      authors: [{ name: "Jane Doe", address: "Jane@Example.com" }],
+    },
+  });
+  assert.equal(parsed?.conversationId, "c-only");
+  assert.equal(parsed?.messageId, null);
+  assert.equal(parsed?.fromEmail, "jane@example.com");
+  assert.equal(parsed?.fromName, "Jane Doe");
+  assert.equal(parsed?.subject, "Re: Demo tomorrow");
+  assert.equal(parsed?.conversationSubject, "Demo tomorrow");
+  assert.equal(parsed?.ruleType, "incoming_email");
+});
+
+test("payload parser accepts a bare latest_message id string", () => {
+  const parsed = parseIncomingEmailPayload({
+    conversation: { id: "c-id" },
+    latest_message: "m-bare",
+  });
+  assert.equal(parsed?.conversationId, "c-id");
+  assert.equal(parsed?.messageId, "m-bare");
+});
+
+test("unrecognized payloads return null and diagnostics stay non-PII", () => {
+  assert.equal(parseIncomingEmailPayload({ foo: 1, bar: true }), null);
+  assert.equal(parseIncomingEmailPayload({ conversation: { subject: "Hello" } }), null);
+  assert.equal(parseIncomingEmailPayload(["latest_message"]), null);
+  const diag = emailFilterPayloadDiagnostics({
+    rule: { type: "incoming_email", description: "secret-looking" },
+    conversation: { id: "c1", subject: "Do not log this subject" },
+    extra: true,
+  });
+  assert.deepEqual(diag.topLevelKeys, ["conversation", "extra", "rule"]);
+  assert.equal(diag.ruleType, "incoming_email");
+  assert.equal(diag.hasConversationId, true);
+  assert.equal(diag.hasLatestMessage, false);
+  assert.equal(diag.hasMessage, false);
+  assert.equal(diag.hasConversationLatestMessage, false);
+  assert.equal(JSON.stringify(diag).includes("Do not log this subject"), false);
+  assert.equal(JSON.stringify(diag).includes("secret-looking"), false);
 });
 
 test("AI JSON parser accepts route_to_mia booleans", () => {

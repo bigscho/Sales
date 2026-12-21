@@ -225,76 +225,203 @@ function asStringArray(value: unknown): string[] {
   return value.filter((v): v is string => typeof v === "string" && v.length > 0);
 }
 
-export function parseIncomingEmailPayload(raw: unknown): IncomingEmail | null {
-  if (!raw || typeof raw !== "object") return null;
-  const root = raw as {
-    rule?: { type?: string };
-    conversation?: {
-      id?: string;
-      subject?: string | null;
-      account?: string | null;
-      account_type?: string | null;
-    };
-    latest_message?: {
-      id?: string;
-      subject?: string;
-      preview?: string;
-      body?: string;
-      type?: string;
-      account?: string | { id?: string; type?: string } | null;
-      account_type?: string | null;
-      external_id?: string | null;
-      references?: unknown;
-      from_field?: { name?: string | null; address?: string | null; id?: string | null };
-      to_fields?: Array<{ address?: string | null }>;
-      cc_fields?: Array<{ address?: string | null }>;
-      headers?: Record<string, string> | Array<{ name?: string; value?: string }>;
-    };
-  };
-  const msg = root.latest_message;
-  if (!msg) return null;
+interface MissiveWebhookAddress {
+  name?: string | null;
+  address?: string | null;
+  id?: string | null;
+}
+
+interface MissiveWebhookMessage {
+  id?: string;
+  subject?: string;
+  preview?: string;
+  body?: string;
+  type?: string;
+  account?: string | { id?: string; type?: string } | null;
+  account_type?: string | null;
+  external_id?: string | null;
+  references?: unknown;
+  from_field?: MissiveWebhookAddress;
+  to_fields?: Array<MissiveWebhookAddress>;
+  cc_fields?: Array<MissiveWebhookAddress>;
+  headers?: Record<string, string> | Array<{ name?: string; value?: string }>;
+}
+
+interface MissiveWebhookConversation {
+  id?: string;
+  subject?: string | null;
+  latest_message_subject?: string | null;
+  account?: string | null;
+  account_type?: string | null;
+  authors?: Array<{ name?: string | null; address?: string | null }>;
+  latest_message?: unknown;
+}
+
+interface MissiveWebhookRoot {
+  rule?: { type?: string };
+  conversation?: MissiveWebhookConversation;
+  latest_message?: unknown;
+  message?: unknown;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  return value as Record<string, unknown>;
+}
+
+/** Message objects, or a bare message-id string some Missive payloads send. */
+function asWebhookMessage(value: unknown): MissiveWebhookMessage | null {
+  if (typeof value === "string" && value.trim()) return { id: value.trim() };
+  const rec = asRecord(value);
+  return rec ? (rec as MissiveWebhookMessage) : null;
+}
+
+function collectAddresses(fields?: Array<MissiveWebhookAddress>): string[] {
+  return (fields || [])
+    .map((f) => normalizeEmailLower(f.address))
+    .filter((v): v is string => !!v);
+}
+
+function parseHeaders(
+  raw: MissiveWebhookMessage["headers"]
+): Record<string, string> {
   const headers: Record<string, string> = {};
-  if (Array.isArray(msg.headers)) {
-    for (const h of msg.headers) {
+  if (Array.isArray(raw)) {
+    for (const h of raw) {
       if (h?.name && typeof h.value === "string") headers[h.name] = h.value;
     }
-  } else if (msg.headers && typeof msg.headers === "object") {
-    for (const [k, v] of Object.entries(msg.headers)) {
+  } else if (raw && typeof raw === "object") {
+    for (const [k, v] of Object.entries(raw)) {
       if (typeof v === "string") headers[k] = v;
     }
   }
-  const collect = (fields?: Array<{ address?: string | null }>) =>
-    (fields || [])
-      .map((f) => normalizeEmailLower(f.address))
-      .filter((v): v is string => !!v);
+  return headers;
+}
+
+function conversationAuthor(conversation: MissiveWebhookConversation | undefined): {
+  email: string | null;
+  name: string | null;
+} {
+  const authors = Array.isArray(conversation?.authors) ? conversation!.authors! : [];
+  for (const author of authors) {
+    const email = normalizeEmailLower(author?.address);
+    const name = typeof author?.name === "string" && author.name.trim() ? author.name.trim() : null;
+    if (email || name) return { email, name };
+  }
+  return { email: null, name: null };
+}
+
+/**
+ * Non-PII snapshot of a webhook body for skip logs. Keys and booleans only —
+ * never subjects, addresses, previews, or bodies.
+ */
+export function emailFilterPayloadDiagnostics(raw: unknown): {
+  topLevelKeys: string[];
+  ruleType: string | null;
+  hasConversationId: boolean;
+  hasLatestMessage: boolean;
+  hasMessage: boolean;
+  hasConversationLatestMessage: boolean;
+} {
+  const root = asRecord(raw);
+  const conversation = asRecord(root?.conversation);
+  const rule = asRecord(root?.rule);
+  return {
+    topLevelKeys: root ? Object.keys(root).sort() : [],
+    ruleType: asString(rule?.type),
+    hasConversationId: typeof conversation?.id === "string" && conversation.id.length > 0,
+    hasLatestMessage: root ? "latest_message" in root && root.latest_message != null : false,
+    hasMessage: root ? "message" in root && root.message != null : false,
+    hasConversationLatestMessage: conversation
+      ? "latest_message" in conversation && conversation.latest_message != null
+      : false,
+  };
+}
+
+function pickWebhookMessage(root: MissiveWebhookRoot): MissiveWebhookMessage | null {
+  return (
+    asWebhookMessage(root.latest_message) ||
+    asWebhookMessage(root.message) ||
+    asWebhookMessage(root.conversation?.latest_message) ||
+    null
+  );
+}
+
+function emptyIncomingEmail(
+  conversation: MissiveWebhookConversation | undefined,
+  ruleType: string | null
+): IncomingEmail {
+  const author = conversationAuthor(conversation);
+  return {
+    conversationId: typeof conversation?.id === "string" ? conversation.id : null,
+    messageId: null,
+    fromEmail: author.email,
+    fromName: author.name,
+    toEmails: [],
+    ccEmails: [],
+    subject: asString(conversation?.latest_message_subject) || "",
+    preview: "",
+    body: "",
+    headers: {},
+    conversationSubject: asString(conversation?.subject),
+    messageType: null,
+    accountId: asString(conversation?.account),
+    accountType: asString(conversation?.account_type),
+    references: [],
+    externalId: null,
+    ruleType,
+  };
+}
+
+export function parseIncomingEmailPayload(raw: unknown): IncomingEmail | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const root = rec as MissiveWebhookRoot;
+  const conversation = asRecord(root.conversation)
+    ? (root.conversation as MissiveWebhookConversation)
+    : undefined;
+  const conversationId = typeof conversation?.id === "string" ? conversation.id : null;
+  const ruleType = asString(root.rule?.type);
+  const msg = pickWebhookMessage(root);
+
+  // Conversation-only payloads are valid: enrichEmailFromMissive fetches the
+  // latest message so classification can still run.
+  if (!msg) {
+    if (!conversationId) return null;
+    return emptyIncomingEmail(conversation, ruleType);
+  }
 
   const accountObj = msg.account && typeof msg.account === "object" ? msg.account : null;
   const accountId =
     asString(typeof msg.account === "string" ? msg.account : accountObj?.id) ||
-    asString(root.conversation?.account);
+    asString(conversation?.account);
   const accountType =
     asString(msg.account_type) ||
     asString(accountObj?.type) ||
-    asString(root.conversation?.account_type);
+    asString(conversation?.account_type);
+  const author = conversationAuthor(conversation);
 
   return {
-    conversationId: typeof root.conversation?.id === "string" ? root.conversation.id : null,
+    conversationId,
     messageId: typeof msg.id === "string" ? msg.id : null,
-    fromEmail: normalizeEmailLower(msg.from_field?.address),
-    fromName: msg.from_field?.name?.trim() || null,
-    toEmails: collect(msg.to_fields),
-    ccEmails: collect(msg.cc_fields),
-    subject: typeof msg.subject === "string" ? msg.subject : "",
+    fromEmail: normalizeEmailLower(msg.from_field?.address) || author.email,
+    fromName: msg.from_field?.name?.trim() || author.name,
+    toEmails: collectAddresses(msg.to_fields),
+    ccEmails: collectAddresses(msg.cc_fields),
+    subject:
+      typeof msg.subject === "string" && msg.subject
+        ? msg.subject
+        : asString(conversation?.latest_message_subject) || "",
     preview: typeof msg.preview === "string" ? msg.preview : "",
     body: typeof msg.body === "string" ? msg.body : "",
-    headers,
-    conversationSubject: asString(root.conversation?.subject),
+    headers: parseHeaders(msg.headers),
+    conversationSubject: asString(conversation?.subject),
     messageType: asString(msg.type),
     accountId,
     accountType,
     references: asStringArray(msg.references),
     externalId: asString(msg.external_id),
-    ruleType: asString(root.rule?.type),
+    ruleType,
   };
 }
 

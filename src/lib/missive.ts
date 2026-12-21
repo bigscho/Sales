@@ -157,8 +157,14 @@ export interface MissiveMessageSummary {
   references?: string[] | null;
 }
 
+export interface MissiveAddressField {
+  name?: string | null;
+  address?: string | null;
+}
+
 export interface MissiveMessageDetail {
   id?: string;
+  subject?: string | null;
   preview?: string | null;
   body?: string | null;
   headers?: Record<string, string> | null;
@@ -166,6 +172,25 @@ export interface MissiveMessageDetail {
   account?: string | null;
   external_id?: string | null;
   references?: string[] | null;
+  from_field?: MissiveAddressField | null;
+  to_fields?: MissiveAddressField[] | null;
+  cc_fields?: MissiveAddressField[] | null;
+}
+
+function normalizeAddressField(raw: unknown): MissiveAddressField | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as { name?: unknown; address?: unknown };
+  return {
+    name: typeof rec.name === "string" ? rec.name : null,
+    address: typeof rec.address === "string" ? rec.address : null,
+  };
+}
+
+function normalizeAddressFields(raw: unknown): MissiveAddressField[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw
+    .map((item) => normalizeAddressField(item))
+    .filter((item): item is MissiveAddressField => !!item);
 }
 
 function normalizeHeaders(raw: unknown): Record<string, string> | null {
@@ -204,20 +229,26 @@ export async function getMissiveMessage(
   );
   if (!res.ok) return null;
   const data = (await res.json().catch(() => null)) as {
-    messages?: MissiveMessageDetail | MissiveMessageDetail[];
+    messages?: Record<string, unknown> | Array<Record<string, unknown>>;
   } | null;
   const raw = data?.messages;
   const msg = Array.isArray(raw) ? raw[0] : raw;
-  if (!msg) return null;
+  if (!msg || typeof msg !== "object") return null;
   return {
-    id: msg.id,
-    preview: msg.preview ?? null,
-    body: msg.body ?? null,
+    id: typeof msg.id === "string" ? msg.id : undefined,
+    subject: typeof msg.subject === "string" ? msg.subject : null,
+    preview: typeof msg.preview === "string" ? msg.preview : null,
+    body: typeof msg.body === "string" ? msg.body : null,
     headers: normalizeHeaders(msg.headers),
     type: typeof msg.type === "string" ? msg.type : null,
     account: typeof msg.account === "string" ? msg.account : null,
     external_id: typeof msg.external_id === "string" ? msg.external_id : null,
-    references: Array.isArray(msg.references) ? msg.references : null,
+    references: Array.isArray(msg.references)
+      ? msg.references.filter((r): r is string => typeof r === "string")
+      : null,
+    from_field: normalizeAddressField(msg.from_field),
+    to_fields: normalizeAddressFields(msg.to_fields),
+    cc_fields: normalizeAddressFields(msg.cc_fields),
   };
 }
 
