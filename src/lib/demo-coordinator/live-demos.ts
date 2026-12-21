@@ -40,6 +40,8 @@ export interface GcalSourceItem {
   isCalendly: boolean; // carries Calendly markers in summary/description
   ownerDeclined: boolean;
   externalAttendeeEmails: string[];
+  /** Grassfed-internal attendees (@grsfd.co / @grassfed.tech). Optional for older fixtures. */
+  internalAttendeeCount?: number;
   prospectName: string;
   prospectEmail: string | null;
   prospectPhone: string | null;
@@ -63,18 +65,47 @@ export interface MergedLiveDemo {
 
 // === Filters ===
 
+/** Pull the Calendly event-type label out of a GCal description, if present. */
+export function parseGcalEventTypeName(description: string | null | undefined): string | null {
+  const match = (description || "").match(/Event Name\s*\n\s*([^\n]+)/i);
+  return match ? match[1].trim() : null;
+}
+
+/**
+ * Internal / operational / hiring meetings that must never appear as prospect
+ * demos, even when an external guest is on the invite. "Grassfed" alone is not
+ * a demo signal — training and kickoff titles include the company name.
+ */
+const NON_DEMO_MEETING_RE =
+  /\b(training|kick-?offs?|onboarding|interviews?|recruit(?:ing|ment)?|hiring|stand-?ups?|payroll|billing|vendors?|legal|podcasts?|coaching|sdr|internal|all[- ]hands|office hours|operational|1\s*[:\-]\s*1|team(?:\s+(?:meeting|sync|standup|call))?|sync|content)\b/i;
+
+export function isNonDemoMeetingText(text: string | null | undefined): boolean {
+  return NON_DEMO_MEETING_RE.test(text || "");
+}
+
+function looksLikeProspectDemo(summary: string, description: string): boolean {
+  const text = `${summary} ${description}`;
+  if (/\b(demo|walkthrough|intro(?:ductory)?(?:\s+call)?|call with)\b/i.test(text)) return true;
+  if (/grassfed demo/i.test(text)) return true;
+  if (/\bjust (listed|sold|closed)\b/i.test(text)) return true;
+  if (/\s+and\s+(Colin|Will|Matthew|Mark)(\s+\w+)?\s*$/i.test(summary)) return true;
+  return false;
+}
+
 /** Calendly keep-rule: real demo event types only, and never a reconnect. */
 export function keepCalendlyEvent(eventName: string | null | undefined): boolean {
+  if (isNonDemoMeetingText(eventName)) return false;
   if (!isDemoEventType(eventName)) return false;
   return !(eventName || "").toLowerCase().includes("reconnect");
 }
 
 /**
- * GCal direct-booking keep-rule. Calendly-marked GCal events are only used for
- * dedupe/htmlLink; a NON-Calendly event survives only when it has an external
- * attendee AND (a live gcal_sync booking already recognizes the event OR the
- * text reads like a demo). Everything cancelled, all-day, owner-declined,
- * reconnect, or internal-only is dropped.
+ * GCal keep-rule for the Demo Coordinator. Calendly-marked copies still have
+ * to be real demo event types. Direct (non-Calendly) bookings survive only
+ * when they have an external attendee AND look like a prospect demo (or a
+ * live gcal_sync booking already recognizes the event). Internal titles,
+ * training/onboarding, and crowded internal meetings are dropped even when
+ * a booking id is already known.
  */
 export function keepGcalEvent(
   ev: GcalSourceItem,
@@ -82,14 +113,26 @@ export function keepGcalEvent(
 ): boolean {
   if (ev.status === "cancelled") return false;
   if (/^cancell?ed:/i.test(ev.summary || "")) return false;
-  const text = `${ev.summary} ${ev.description}`.toLowerCase();
-  if (text.includes("reconnect")) return false;
+  const text = `${ev.summary} ${ev.description}`;
+  if (text.toLowerCase().includes("reconnect")) return false;
   if (ev.isAllDay || !ev.startTime) return false;
   if (ev.ownerDeclined) return false;
   if (ev.externalAttendeeEmails.length === 0) return false;
-  if (ev.isCalendly) return true;
+  if (isNonDemoMeetingText(ev.summary) || isNonDemoMeetingText(parseGcalEventTypeName(ev.description))) {
+    return false;
+  }
+
+  const eventTypeName = parseGcalEventTypeName(ev.description);
+  if (ev.isCalendly) {
+    if (eventTypeName && !keepCalendlyEvent(eventTypeName)) return false;
+    if (!eventTypeName && isNonDemoMeetingText(ev.description)) return false;
+    return true;
+  }
+
+  const prospectLike = looksLikeProspectDemo(ev.summary, ev.description);
+  if ((ev.internalAttendeeCount ?? 0) >= 3 && !prospectLike) return false;
   if (knownGcalBookingEventIds.has(ev.eventId)) return true;
-  return /\b(demo|grassfed|intro|walkthrough|call with)\b/i.test(text);
+  return prospectLike;
 }
 
 /** Cross-calendar dedupe: the same GCal event id on several calendars counts once. */

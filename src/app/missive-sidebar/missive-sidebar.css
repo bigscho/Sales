@@ -1,0 +1,112 @@
+/* Scoped to /missive-sidebar only. Dashboard pages keep globals.css.
+   Missive injects live --missive-* tokens onto <html>; these fallbacks match
+   the official integrations styleguide so the iframe is readable before the
+   host handshake and when the page is opened outside Missive. */
+
+html[data-missive-sidebar] {
+  --missive-font-size: 13px;
+  --missive-border-radius: 6px;
+  --missive-text-color-a: #34363a;
+  --missive-text-color-b: #525457;
+  --missive-text-color-c: #7b7c7f;
+  --missive-text-color-d: #999a9c;
+  --missive-text-color-e: #cccdce;
+  --missive-blue-color: #2266ed;
+  --missive-light-blue-color: #e3f0fe;
+  --missive-orange-color: #c2410c;
+  --missive-light-orange-color: #fdf2e7;
+  --missive-green-color: #15803d;
+  --missive-red-color: #dc2626;
+  --missive-yellow-color: #fdd157;
+  --missive-border-color: #dcdcdc;
+  --missive-light-border-color: #e5e6e7;
+  --missive-token-background-color: #e6e7e8;
+  --missive-conversation-list-background-color: #fff;
+  --missive-background-color: #f5f6f7;
+  --missive-light-active-color: #fafafa;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  html[data-missive-sidebar]:not([data-theme="light"]) {
+    --missive-text-color-a: #dededd;
+    --missive-text-color-b: #c4c4c3;
+    --missive-text-color-c: #a0a1a0;
+    --missive-text-color-d: #868685;
+    --missive-text-color-e: #595a59;
+    --missive-blue-color: #3a82f7;
+    --missive-light-blue-color: #3c444c;
+    --missive-orange-color: #ffb020;
+    --missive-light-orange-color: #443424;
+    --missive-green-color: #3ddc84;
+    --missive-red-color: #ff6b6b;
+    --missive-yellow-color: #fdd157;
+    --missive-border-color: #555453;
+    --missive-light-border-color: #454443;
+    --missive-token-background-color: #232221;
+    --missive-conversation-list-background-color: #232221;
+    --missive-background-color: #2d2e2d;
+    --missive-light-active-color: #333332;
+    color-scheme: dark;
+  }
+}
+
+html[data-missive-sidebar][data-theme="dark"] {
+  --missive-text-color-a: #dededd;
+  --missive-text-color-b: #c4c4c3;
+  --missive-text-color-c: #a0a1a0;
+  --missive-text-color-d: #868685;
+  --missive-text-color-e: #595a59;
+  --missive-blue-color: #3a82f7;
+  --missive-light-blue-color: #3c444c;
+  --missive-orange-color: #ffb020;
+  --missive-light-orange-color: #443424;
+  --missive-green-color: #3ddc84;
+  --missive-red-color: #ff6b6b;
+  --missive-yellow-color: #fdd157;
+  --missive-border-color: #555453;
+  --missive-light-border-color: #454443;
+  --missive-token-background-color: #232221;
+  --missive-conversation-list-background-color: #232221;
+  --missive-background-color: #2d2e2d;
+  --missive-light-active-color: #333332;
+  color-scheme: dark;
+}
+
+html[data-missive-sidebar],
+html[data-missive-sidebar] body {
+  background: var(--missive-background-color) !important;
+  color: var(--missive-text-color-a) !important;
+}
+
+html[data-missive-sidebar] body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu,
+    "Helvetica Neue", sans-serif;
+}
+
+.missive-sidebar {
+  color: var(--missive-text-color-a);
+  background: var(--missive-background-color);
+  min-height: 100%;
+}
+
+.missive-sidebar input,
+.missive-sidebar textarea,
+.missive-sidebar button,
+.missive-sidebar select {
+  color: inherit;
+  font: inherit;
+}
+
+.missive-sidebar input::placeholder,
+.missive-sidebar textarea::placeholder {
+  color: var(--missive-text-color-d);
+  opacity: 1;
+}
+
+.missive-sidebar input[type="date"] {
+  color-scheme: inherit;
+  background: var(--missive-light-active-color);
+  color: var(--missive-text-color-a);
+  border-color: var(--missive-light-border-color);
+}

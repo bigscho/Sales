@@ -1,7 +1,8 @@
 "use client";
 
 // JS error boundary for the Missive iframe — a crash shows a Retry card
-// instead of a blank 320px strip.
+// instead of a blank 320px strip. Colors come from Missive theme tokens so
+// this card stays readable in both light and night mode.
 
 export default function MissiveSidebarError({
   error,
@@ -11,9 +12,23 @@ export default function MissiveSidebarError({
   reset: () => void;
 }) {
   return (
-    <div style={{ padding: 16, fontSize: 13 }}>
+    <div
+      className="missive-sidebar"
+      style={{
+        padding: 16,
+        fontSize: 13,
+        color: "var(--missive-text-color-a)",
+        background: "var(--missive-background-color)",
+      }}
+    >
       <div style={{ fontWeight: 600, marginBottom: 6 }}>Something broke</div>
-      <div style={{ opacity: 0.7, marginBottom: 12, wordBreak: "break-word" }}>
+      <div
+        style={{
+          color: "var(--missive-text-color-c)",
+          marginBottom: 12,
+          wordBreak: "break-word",
+        }}
+      >
         {error?.message || "Unexpected error"}
       </div>
       <button
@@ -22,7 +37,9 @@ export default function MissiveSidebarError({
           minHeight: 32,
           padding: "6px 14px",
           borderRadius: 6,
-          border: "1px solid rgba(128,128,128,0.4)",
+          border: "1px solid var(--missive-light-border-color)",
+          background: "var(--missive-light-active-color)",
+          color: "var(--missive-text-color-a)",
           cursor: "pointer",
         }}
       >

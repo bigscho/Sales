@@ -8,6 +8,7 @@ import { normalizeCallLog, type CallLogEntry } from "./call-log";
 import { listLiveDemos, demoDaysAhead, type LiveDemoDisplay } from "./live-sync";
 import { upsertConfirmItems } from "./coordinator-items";
 import { normalizePhone10 } from "./keys";
+import { isNonDemoMeetingText } from "./live-demos";
 
 export interface SidebarDemoCard {
   itemId: string | null; // DemoCoordinatorItem id (null only in degraded pre-migration reads)
@@ -174,6 +175,7 @@ export async function getDemosPayload(
   const cards: SidebarDemoCard[] = [];
   const liveKeys = new Set<string>();
   for (const item of forDay) {
+    if (isNonDemoMeetingText(item.prospectName)) continue;
     liveKeys.add(item.sourceKey);
     cards.push(
       toCard(
@@ -188,6 +190,9 @@ export async function getDemosPayload(
   // calendars): keep showing the saved card so her call log never disappears.
   for (const s of stored) {
     if (liveKeys.has(s.sourceKey)) continue;
+    // Drop leaked internal meetings that were upserted before the filter
+    // tightened (e.g. "Grassfed SDR Training — Day 1 Kickoff…").
+    if (isNonDemoMeetingText(s.prospectName)) continue;
     cards.push(
       toCard(null, s, s.groupId ? (conversations.get(s.groupId) ?? null) : null, now)
     );
@@ -229,6 +234,7 @@ export async function getReschedulesPayload(now = new Date()): Promise<Reschedul
   const open: ReschedulePayload["open"] = [];
   const rebooked: ReschedulePayload["rebooked"] = [];
   for (const s of items) {
+    if (isNonDemoMeetingText(s.prospectName)) continue;
     const card = toCard(null, s, s.groupId ? (conversations.get(s.groupId) ?? null) : null, now);
     if (s.rebookedAt) {
       rebooked.push({

@@ -19,6 +19,7 @@ import {
   dedupeGcalAcrossCalendars,
   flagSameDayDuplicates,
   groupFor,
+  isNonDemoMeetingText,
   keepCalendlyEvent,
   keepGcalEvent,
   listingAddressFromQna,
@@ -256,16 +257,20 @@ async function fetchGcalDemos(
           continue;
         }
         const attendees = ev.attendees || [];
+        const isInternalEmail = (email: string | undefined) => {
+          const n = email?.toLowerCase();
+          return !!n && (n.endsWith("@grsfd.co") || n.endsWith("@grassfed.tech"));
+        };
         const external = attendees.filter((a) => {
           const email = a.email?.toLowerCase();
           return (
             !!email &&
-            !email.endsWith("@grsfd.co") &&
-            !email.endsWith("@grassfed.tech") &&
+            !isInternalEmail(email) &&
             !email.includes("calendly") &&
             email !== cal.email.toLowerCase()
           );
         });
+        const internalAttendeeCount = attendees.filter((a) => isInternalEmail(a.email)).length;
         const summary = ev.summary || "";
         const description = ev.description || "";
         items.push({
@@ -280,6 +285,7 @@ async function fetchGcalDemos(
           isCalendly: isCalendlyMarked(summary, description),
           ownerDeclined: attendees.some((a) => a.self === true && a.responseStatus === "declined"),
           externalAttendeeEmails: external.map((a) => a.email!),
+          internalAttendeeCount,
           prospectName: gcalProspectName(summary),
           prospectEmail: external[0]?.email || null,
           prospectPhone: (description.match(/Phone Number:\s*(.+)/i)?.[1] || "").trim() || null,
@@ -386,6 +392,9 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
     const { live, superseded } = matchBooking(m, bookings);
     if (live) matchedBookingIds.add(live.id);
     const booking = live ?? superseded;
+    if (isNonDemoMeetingText(m.prospectName) || isNonDemoMeetingText(booking?.prospectName)) {
+      continue;
+    }
     const prospectPhone = m.prospectPhone || booking?.prospectPhone || null;
     const prospectEmail = m.prospectEmail || normalizeEmail(booking?.prospectEmail) || null;
     const listingAddress = m.listingAddress || booking?.listingAddress || null;
@@ -449,6 +458,7 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
   for (const b of bookings) {
     if (b.supersededAt || matchedBookingIds.has(b.id)) continue;
     if (!b.demo || b.demo.status !== "pending") continue;
+    if (isNonDemoMeetingText(b.prospectName)) continue;
     const label = closerLabelFor(b.demo.closer?.name ?? null, null);
     const group = groupFor(groups, [b.id], b.prospectPhone);
     const areaOnly = b.listingAddress ? null : await lookupFallbackArea(b.prospectEmail);
