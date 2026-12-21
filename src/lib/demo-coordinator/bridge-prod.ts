@@ -72,6 +72,18 @@ function prodDeps(): BridgeDeps {
   return {
     enabled: () => missiveEnabled(),
     now: () => new Date(),
+    async isDemoLinked(groupId) {
+      const group = await prisma.sendblueGroup.findUnique({
+        where: { groupId },
+        select: { bookingId: true },
+      });
+      if (group?.bookingId) return true;
+      const item = await prisma.demoCoordinatorItem.findFirst({
+        where: { groupId },
+        select: { id: true },
+      });
+      return !!item;
+    },
     db: {
       async findOutboundByHandle(handle) {
         return prisma.missiveOutboundSend.findUnique({

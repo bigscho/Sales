@@ -5,7 +5,12 @@
 // — including removing yesterday's Same-Day Reschedules label after midnight ET.
 
 import { prisma } from "@/lib/db";
-import { missiveEnabled, setConversationLabelsBatch, type LabelUpdate } from "@/lib/missive";
+import {
+  discoverConversationForGroup,
+  missiveEnabled,
+  setConversationLabelsBatch,
+  type LabelUpdate,
+} from "@/lib/missive";
 import { etDateString, resolveNextDemoDay } from "./et-days";
 import { listLiveDemos, demoDaysAhead } from "./live-sync";
 import { upsertConfirmItems } from "./coordinator-items";
@@ -17,6 +22,128 @@ export interface RefreshResult {
   cancelsMirrored: number;
   labelUpdates: number;
   liveSyncError: string | null;
+}
+
+export interface DemoGroupLinkInput {
+  groupId: string;
+  internal: boolean;
+  bookingId: string | null;
+}
+
+/**
+ * Active demo groups that still have no Missive conversation id. Internal
+ * coaching chats are never linked. A group is active when its booking is live
+ * or a confirm item for today / the next demo day names it.
+ */
+export function unmappedActiveDemoGroupIds(input: {
+  groups: DemoGroupLinkInput[];
+  liveBookingIds: Set<string>;
+  itemGroupIds: Set<string>;
+  mappedConversationIds: Map<string, string | null>;
+}): string[] {
+  const ids: string[] = [];
+  for (const group of input.groups) {
+    if (group.internal) continue;
+    const active =
+      (!!group.bookingId && input.liveBookingIds.has(group.bookingId)) ||
+      input.itemGroupIds.has(group.groupId);
+    if (!active) continue;
+    const mapped = input.mappedConversationIds.get(group.groupId);
+    if (mapped) continue;
+    ids.push(group.groupId);
+  }
+  return ids;
+}
+
+export async function linkMissingDemoConversations(
+  groupIds: string[],
+  deps: {
+    handles(groupId: string): Promise<Set<string>>;
+    discover(groupId: string, handles: Set<string>): Promise<string | null>;
+    save(groupId: string, conversationId: string): Promise<void>;
+  }
+): Promise<Array<{ groupId: string; conversationId: string }>> {
+  const linked: Array<{ groupId: string; conversationId: string }> = [];
+  for (const groupId of groupIds) {
+    const handles = await deps.handles(groupId);
+    const conversationId = await deps.discover(groupId, handles);
+    if (!conversationId) continue;
+    await deps.save(groupId, conversationId);
+    linked.push({ groupId, conversationId });
+  }
+  return linked;
+}
+
+async function linkActiveDemoConversations(today: string, nextDemoDay: string): Promise<number> {
+  const [items, groups] = await Promise.all([
+    prisma.demoCoordinatorItem.findMany({
+      where: {
+        kind: "confirm",
+        listDateEt: { in: [today, nextDemoDay] },
+        groupId: { not: null },
+      },
+      select: { groupId: true, bookingId: true },
+    }),
+    prisma.sendblueGroup.findMany({
+      where: { internal: false },
+      select: { groupId: true, bookingId: true, internal: true },
+    }),
+  ]);
+  const itemGroupIds = new Set(items.map((item) => item.groupId).filter((id): id is string => !!id));
+  const bookingIds = [
+    ...groups.map((g) => g.bookingId),
+    ...items.map((item) => item.bookingId),
+  ].filter((id): id is string => !!id);
+  const liveBookings = bookingIds.length
+    ? await prisma.booking.findMany({
+        where: {
+          id: { in: bookingIds },
+          supersededAt: null,
+        },
+        select: { id: true, demoDate: true },
+      })
+    : [];
+  const liveBookingIds = new Set(
+    liveBookings
+      .filter((b) => {
+        const day = etDateString(b.demoDate);
+        return day === today || day === nextDemoDay;
+      })
+      .map((b) => b.id)
+  );
+  const mappedRows = await prisma.missiveConversation.findMany({
+    where: { groupId: { in: groups.map((g) => g.groupId) } },
+    select: { groupId: true, missiveConversationId: true },
+  });
+  const mappedConversationIds = new Map(
+    mappedRows.map((row) => [row.groupId, row.missiveConversationId])
+  );
+  const missing = unmappedActiveDemoGroupIds({
+    groups,
+    liveBookingIds,
+    itemGroupIds,
+    mappedConversationIds,
+  });
+  if (missing.length === 0) return 0;
+  const linked = await linkMissingDemoConversations(missing, {
+    async handles(groupId) {
+      const forwarded = await prisma.missiveForwardedMessage.findMany({
+        where: { groupId },
+        select: { sendblueHandle: true },
+        take: 200,
+      });
+      return new Set(forwarded.map((row) => row.sendblueHandle));
+    },
+    discover: (groupId, handles) => discoverConversationForGroup(groupId, handles),
+    async save(groupId, conversationId) {
+      await prisma.missiveConversation.upsert({
+        where: { groupId },
+        create: { groupId, missiveConversationId: conversationId },
+        update: { missiveConversationId: conversationId },
+      });
+    },
+  });
+  return linked.length;
 }
 
 export async function refreshCoordinator(now = new Date()): Promise<RefreshResult> {
@@ -72,6 +199,7 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
   const tomorrowLabel = process.env.MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID;
   const sameDayLabel = process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
   if (missiveEnabled() && (todayLabel || tomorrowLabel || sameDayLabel)) {
+    await linkActiveDemoConversations(today, nextDemoDay);
     const conversations = await prisma.missiveConversation.findMany({
       where: { missiveConversationId: { not: null } },
       select: { groupId: true, missiveConversationId: true },

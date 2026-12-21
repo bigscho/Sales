@@ -66,6 +66,8 @@ export interface BridgeDeps {
     upsertConversation(groupId: string): Promise<{ missiveConversationId: string | null }>;
     saveConversationId(groupId: string, conversationId: string): Promise<void>;
   };
+  /** True when the group is tied to a demo booking or coordinator item. */
+  isDemoLinked(groupId: string): Promise<boolean>;
   /** Prospect display name + subject + day labels for a (possibly new) thread. */
   threadMeta(groupId: string): Promise<{
     fromName: string | null;
@@ -98,6 +100,7 @@ export interface BridgeResult {
     | "no_group"
     | "too_large"
     | "internal_skipped"
+    | "not_demo_skipped"
     | "empty_skipped"
     | "outbound_error_skipped"
     | "echo_skipped"
@@ -126,6 +129,9 @@ export async function processSendblueForMissive(
   // A brand-new coaching group must never be forwarded on its first message:
   // ctx.internal is the classification computed in THIS request, not a stale row.
   if (ctx.internal) return { action: "internal_skipped" };
+
+  // Existing-client and other non-demo chats stay out of Missive.
+  if (!(await deps.isDemoLinked(groupId))) return { action: "not_demo_skipped" };
 
   const content = coerceContent(body.content, INBOUND_CONTENT_CAP);
   const mediaUrl = typeof body.media_url === "string" ? body.media_url : null;

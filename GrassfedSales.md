@@ -147,7 +147,7 @@ id, calendarEventId (unique), reason, dismissedAt
 | `POST /api/webhooks/stripe` | payment_intent.succeeded → creates payment, classifies MRR/one-time + new/returning, auto-matches to demo |
 | `POST /api/webhooks/fireflies` | Transcription completed → matches to demo, marks showed |
 | `POST /api/webhooks/missive` | Missive outgoing custom-channel reply → SendBlue group |
-| `POST /api/webhooks/missive-email-filter` | Incoming closer-inbox email → exclude clients, hiring/SDR/ops mail, noise, and SendBlue/custom-channel threads; label booked demo prospects for Mia. Label-only: never closes or archives any conversation |
+| `POST /api/webhooks/missive-email-filter` | Incoming closer-inbox email → exclude clients, hiring/SDR/ops mail, noise, and SendBlue/custom-channel threads; label only actionable demo mail (declines, cancellations, reschedules, tentatives, human prospect replies). Routine Accepted/New Event/DEMO BOOKED notices stay unlabeled. Accepts Missive `latest_message`, `message`, nested `conversation.latest_message`, or conversation-id-only payloads. Label-only: never closes or archives any conversation |
 
 ### Sync Crons (scheduled polling)
 | Route | Schedule | Purpose |

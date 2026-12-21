@@ -153,12 +153,19 @@ export async function postCustomChannelMessage(
 
 export interface MissiveMessageSummary {
   id?: string;
+  type?: string | null;
   external_id?: string | null;
   references?: string[] | null;
 }
 
+export interface MissiveAddressField {
+  name?: string | null;
+  address?: string | null;
+}
+
 export interface MissiveMessageDetail {
   id?: string;
+  subject?: string | null;
   preview?: string | null;
   body?: string | null;
   headers?: Record<string, string> | null;
@@ -166,6 +173,25 @@ export interface MissiveMessageDetail {
   account?: string | null;
   external_id?: string | null;
   references?: string[] | null;
+  from_field?: MissiveAddressField | null;
+  to_fields?: MissiveAddressField[] | null;
+  cc_fields?: MissiveAddressField[] | null;
+}
+
+function normalizeAddressField(raw: unknown): MissiveAddressField | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as { name?: unknown; address?: unknown };
+  return {
+    name: typeof rec.name === "string" ? rec.name : null,
+    address: typeof rec.address === "string" ? rec.address : null,
+  };
+}
+
+function normalizeAddressFields(raw: unknown): MissiveAddressField[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw
+    .map((item) => normalizeAddressField(item))
+    .filter((item): item is MissiveAddressField => !!item);
 }
 
 function normalizeHeaders(raw: unknown): Record<string, string> | null {
@@ -202,22 +228,35 @@ export async function getMissiveMessage(
     env,
     fetchImpl
   );
-  if (!res.ok) return null;
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    console.error("missive message fetch failed:", {
+      status: res.status,
+      body: errText.slice(0, 300),
+    });
+    return null;
+  }
   const data = (await res.json().catch(() => null)) as {
-    messages?: MissiveMessageDetail | MissiveMessageDetail[];
+    messages?: Record<string, unknown> | Array<Record<string, unknown>>;
   } | null;
   const raw = data?.messages;
   const msg = Array.isArray(raw) ? raw[0] : raw;
-  if (!msg) return null;
+  if (!msg || typeof msg !== "object") return null;
   return {
-    id: msg.id,
-    preview: msg.preview ?? null,
-    body: msg.body ?? null,
+    id: typeof msg.id === "string" ? msg.id : undefined,
+    subject: typeof msg.subject === "string" ? msg.subject : null,
+    preview: typeof msg.preview === "string" ? msg.preview : null,
+    body: typeof msg.body === "string" ? msg.body : null,
     headers: normalizeHeaders(msg.headers),
     type: typeof msg.type === "string" ? msg.type : null,
     account: typeof msg.account === "string" ? msg.account : null,
     external_id: typeof msg.external_id === "string" ? msg.external_id : null,
-    references: Array.isArray(msg.references) ? msg.references : null,
+    references: Array.isArray(msg.references)
+      ? msg.references.filter((r): r is string => typeof r === "string")
+      : null,
+    from_field: normalizeAddressField(msg.from_field),
+    to_fields: normalizeAddressFields(msg.to_fields),
+    cc_fields: normalizeAddressFields(msg.cc_fields),
   };
 }
 
@@ -265,9 +304,24 @@ export async function getConversationMessages(
     env,
     fetchImpl
   );
-  if (!res.ok) return [];
-  const data = (await res.json().catch(() => null)) as { messages?: MissiveMessageSummary[] } | null;
-  return Array.isArray(data?.messages) ? data!.messages! : [];
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    console.error("missive conversation messages failed:", {
+      status: res.status,
+      body: errText.slice(0, 300),
+    });
+    return [];
+  }
+  const data = (await res.json().catch(() => null)) as {
+    messages?: Array<MissiveMessageSummary & { type?: unknown }>;
+  } | null;
+  if (!Array.isArray(data?.messages)) return [];
+  return data.messages.map((m) => ({
+    id: m.id,
+    type: typeof m.type === "string" ? m.type : null,
+    external_id: m.external_id ?? null,
+    references: m.references ?? null,
+  }));
 }
 
 /** True when any message in the list belongs to this SendBlue group. */
@@ -364,9 +418,17 @@ export async function setConversationLabelsBatch(
         env,
         fetchImpl
       );
+      let errBody = "";
       const data = res.ok
         ? ((await res.json().catch(() => null)) as { conversations?: { id?: string }[] } | null)
         : null;
+      if (!res.ok) {
+        errBody = await res.text().catch(() => "");
+        console.error("missive label batch failed:", {
+          status: res.status,
+          body: errBody.slice(0, 300),
+        });
+      }
       const returned = Array.isArray(data?.conversations) ? data!.conversations! : [];
       for (let j = 0; j < batch.length; j++) {
         results.push({

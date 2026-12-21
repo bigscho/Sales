@@ -7,9 +7,13 @@ import {
   isAutomatedNoise,
   isNonDemoBookedProspect,
   isSendBlueOrCustomChannel,
+  fullNameAppearsInText,
+  hitsCloserInbox,
   looksLikeHiringOrOps,
   matchBookedProspect,
+  namesMatch,
   parseAiTriageResponse,
+  emailFilterPayloadDiagnostics,
   parseIncomingEmailPayload,
   type BookedProspect,
   type EmailFilterLookups,
@@ -178,6 +182,93 @@ test("payload parser reads Missive incoming-email webhook shape", () => {
   assert.deepEqual(parsed?.toEmails, ["admin@grassfed.tech"]);
 });
 
+test("payload parser accepts root.message (custom-channel / alternate Missive shape)", () => {
+  const parsed = parseIncomingEmailPayload({
+    rule: { type: "incoming_email" },
+    conversation: { id: "c-msg" },
+    message: {
+      id: "m-msg",
+      subject: "Declined: Rich Gailey",
+      preview: "Rich Gailey declined",
+      from_field: { name: "Google Calendar", address: "calendar-notification@google.com" },
+      to_fields: [{ address: "colin@grsfd.co" }],
+      cc_fields: [{ address: "matthew@grsfd.co" }],
+    },
+  });
+  assert.equal(parsed?.conversationId, "c-msg");
+  assert.equal(parsed?.messageId, "m-msg");
+  assert.equal(parsed?.fromEmail, "calendar-notification@google.com");
+  assert.deepEqual(parsed?.toEmails, ["colin@grsfd.co"]);
+  assert.deepEqual(parsed?.ccEmails, ["matthew@grsfd.co"]);
+  assert.equal(parsed?.ruleType, "incoming_email");
+});
+
+test("payload parser accepts conversation.latest_message", () => {
+  const parsed = parseIncomingEmailPayload({
+    conversation: {
+      id: "c-nested",
+      subject: "Thread",
+      latest_message: {
+        id: "m-nested",
+        subject: "Canceled: Demo",
+        from_field: { name: "Debra Carpluk", address: "debra@example.com" },
+        to_fields: [{ address: "admin@grassfed.tech" }],
+      },
+    },
+  });
+  assert.equal(parsed?.conversationId, "c-nested");
+  assert.equal(parsed?.messageId, "m-nested");
+  assert.equal(parsed?.fromEmail, "debra@example.com");
+  assert.equal(parsed?.subject, "Canceled: Demo");
+});
+
+test("payload parser accepts conversation-only fallback payloads", () => {
+  const parsed = parseIncomingEmailPayload({
+    rule: { type: "incoming_email" },
+    conversation: {
+      id: "c-only",
+      subject: "Demo tomorrow",
+      latest_message_subject: "Re: Demo tomorrow",
+      authors: [{ name: "Jane Doe", address: "Jane@Example.com" }],
+    },
+  });
+  assert.equal(parsed?.conversationId, "c-only");
+  assert.equal(parsed?.messageId, null);
+  assert.equal(parsed?.fromEmail, null);
+  assert.equal(parsed?.fromName, null);
+  assert.equal(parsed?.subject, "Re: Demo tomorrow");
+  assert.equal(parsed?.conversationSubject, "Demo tomorrow");
+  assert.equal(parsed?.ruleType, "incoming_email");
+});
+
+test("payload parser accepts a bare latest_message id string", () => {
+  const parsed = parseIncomingEmailPayload({
+    conversation: { id: "c-id" },
+    latest_message: "m-bare",
+  });
+  assert.equal(parsed?.conversationId, "c-id");
+  assert.equal(parsed?.messageId, "m-bare");
+});
+
+test("unrecognized payloads return null and diagnostics stay non-PII", () => {
+  assert.equal(parseIncomingEmailPayload({ foo: 1, bar: true }), null);
+  assert.equal(parseIncomingEmailPayload({ conversation: { subject: "Hello" } }), null);
+  assert.equal(parseIncomingEmailPayload(["latest_message"]), null);
+  const diag = emailFilterPayloadDiagnostics({
+    rule: { type: "incoming_email", description: "secret-looking" },
+    conversation: { id: "c1", subject: "Do not log this subject" },
+    extra: true,
+  });
+  assert.deepEqual(diag.topLevelKeys, ["conversation", "extra", "rule"]);
+  assert.equal(diag.ruleType, "incoming_email");
+  assert.equal(diag.hasConversationId, true);
+  assert.equal(diag.hasLatestMessage, false);
+  assert.equal(diag.hasMessage, false);
+  assert.equal(diag.hasConversationLatestMessage, false);
+  assert.equal(JSON.stringify(diag).includes("Do not log this subject"), false);
+  assert.equal(JSON.stringify(diag).includes("secret-looking"), false);
+});
+
 test("AI JSON parser accepts route_to_mia booleans", () => {
   assert.equal(parseAiTriageResponse('{"route_to_mia": true}'), true);
   assert.equal(parseAiTriageResponse('noise {"route_to_mia": false}'), false);
@@ -218,12 +309,25 @@ test("SDR interview calendar rows never enter booked-prospect matching", () => {
   );
 });
 
-test("Alim Muhammad hiring/contract/bank-details mail is hard-excluded even with a booked name match", async () => {
+test("exact booked-prospect email wins over hiring text in the body, not an SDR subject", async () => {
   const alimProspects: BookedProspect[] = [
     { name: "Alim Muhammad", email: "alim@example.com", phone: "3135550100" },
     { name: "Robin Orscheln", email: "robin@example.com", phone: null },
   ];
   const alimLookups = lookups({ findBookedProspects: async () => alimProspects });
+
+  const signature = await decideEmailFilter(
+    mail({
+      fromEmail: "alim@example.com",
+      fromName: "Alim Muhammad",
+      subject: "Tomorrow's call",
+      preview: "Still on?",
+      body: "We're hiring! Also please DocuSign the contractor agreement.",
+    }),
+    alimLookups
+  );
+  assert.equal(signature.action, "route_to_mia");
+  assert.equal(signature.reason, "booked_prospect_match");
 
   const contract = await decideEmailFilter(
     mail({
@@ -247,6 +351,7 @@ test("Alim Muhammad hiring/contract/bank-details mail is hard-excluded even with
     alimLookups
   );
   assert.equal(bank.action, "skip_noise");
+  assert.equal(bank.reason, "hiring_or_ops");
 
   const application = await decideEmailFilter(
     mail({
@@ -444,22 +549,6 @@ test("SDR hiring, contract, and bank-details emails are rejected and not labeled
 
   const samples: IncomingEmail[] = [
     mail({
-      conversationId: "conv-contract",
-      fromEmail: "alim@example.com",
-      fromName: "Alim Muhammad",
-      subject: "CONTRACT NEGOTIATION",
-      preview: "Please review the contractor agreement.",
-      messageType: "email",
-    }),
-    mail({
-      conversationId: "conv-bank",
-      fromEmail: "alim@example.com",
-      fromName: "Alim Muhammad",
-      subject: "Re: Bank Details Adjustment",
-      preview: "Updated payout account.",
-      messageType: "email",
-    }),
-    mail({
       conversationId: "conv-hire",
       fromEmail: "jobs@example.com",
       fromName: "Hiring Bot",
@@ -471,13 +560,6 @@ test("SDR hiring, contract, and bank-details emails are rejected and not labeled
       fromEmail: "docusign@example.com",
       fromName: "DocuSign",
       subject: "Please sign Exhibit B",
-      messageType: "email",
-    }),
-    mail({
-      conversationId: "conv-interview",
-      fromEmail: "alim@example.com",
-      fromName: "Alim Muhammad",
-      subject: "SDR interview follow-up",
       messageType: "email",
     }),
   ];
@@ -619,4 +701,270 @@ test("fail-open on AI/DB error never labels or mutates an unknown human email", 
     assert.equal(result.disposition, "leave_open");
   }
   assert.deepEqual(calls, []);
+});
+
+test("body name matching requires an adjacent full name and skips collisions", () => {
+  assert.equal(fullNameAppearsInText("Tom Tom", "Please call Tom Tom tomorrow"), false);
+  assert.equal(fullNameAppearsInText("Chris Day", "Christmas party on Monday"), false);
+  assert.equal(fullNameAppearsInText("Chris Day", "Chris Day sent the listing"), true);
+  assert.equal(fullNameAppearsInText("Kim Geary", "Geary, Kim confirmed"), true);
+  assert.equal(namesMatch("Geary, Kim", "Kim Geary"), true);
+  assert.equal(namesMatch("Zhou, Lina", "Lina Zhou"), true);
+});
+
+test("automated senders and internal grsfd.ai mail never reach prospect matching", async () => {
+  const booked = lookups({
+    findBookedProspects: async () => [
+      { name: "Robin Orscheln", email: "robin@example.com", phone: "3135550199" },
+    ],
+  });
+  const fireflies = await decideEmailFilter(
+    mail({
+      fromEmail: "transcripts@fireflies.ai",
+      fromName: "Fireflies",
+      subject: "Meeting recap",
+      body: "Robin Orscheln talked about the demo.",
+    }),
+    booked
+  );
+  assert.equal(fireflies.action, "skip_noise");
+  assert.equal(fireflies.reason, "automated_noise");
+
+  const trellus = await decideEmailFilter(
+    mail({ fromEmail: "alerts@trellus.ai", fromName: "Trellus", subject: "Call summary" }),
+    booked
+  );
+  assert.equal(trellus.reason, "automated_noise");
+
+  const internal = await decideEmailFilter(
+    mail({ fromEmail: "colin@grsfd.ai", fromName: "Colin", subject: "Robin Orscheln demo" }),
+    booked
+  );
+  assert.equal(internal.reason, "automated_noise");
+});
+
+test("only actionable calendar and Calendly notices route to Mia", async () => {
+  const booked = lookups({
+    findBookedProspects: async () => [
+      { name: "Robin Orscheln", email: "robin@example.com", phone: null },
+      { name: "Debra Carpluk", email: "debra@example.com", phone: null },
+    ],
+  });
+  const accepted = await decideEmailFilter(
+    mail({
+      fromEmail: "calendar-notification@google.com",
+      fromName: "Google Calendar",
+      subject: "Accepted: Robin Orscheln and Colin Schofield",
+      preview: "Robin Orscheln accepted this invitation.",
+    }),
+    booked
+  );
+  assert.equal(accepted.action, "skip_noise");
+  assert.equal(accepted.reason, "routine_calendar_notice");
+
+  const declined = await decideEmailFilter(
+    mail({
+      fromEmail: "calendar-notification@google.com",
+      fromName: "Google Calendar",
+      subject: "Declined: Robin Orscheln and Colin Schofield",
+      preview: "Robin Orscheln declined this invitation.",
+    }),
+    booked
+  );
+  assert.equal(declined.action, "route_to_mia");
+
+  const bookedNotice = await decideEmailFilter(
+    mail({
+      fromEmail: "notifications@calendly.com",
+      fromName: "Calendly",
+      subject: "New Event: DEMO BOOKED! Robin Orscheln",
+      preview: "Robin Orscheln reconfirmed a Zoom meeting.",
+    }),
+    booked
+  );
+  assert.equal(bookedNotice.reason, "routine_calendar_notice");
+
+  const canceled = await decideEmailFilter(
+    mail({
+      fromEmail: "notifications@calendly.com",
+      subject: "Canceled: Debra Carpluk and Colin",
+      preview: "Debra Carpluk cancelled.",
+    }),
+    booked
+  );
+  assert.equal(canceled.action, "route_to_mia");
+
+  const updated = await decideEmailFilter(
+    mail({
+      fromEmail: "calendar-notification@google.com",
+      subject: "Updated invitation: Robin Orscheln and Colin",
+      preview: "Robin Orscheln",
+    }),
+    booked
+  );
+  assert.equal(updated.action, "route_to_mia");
+
+  const training = await decideEmailFilter(
+    mail({
+      fromEmail: "notifications@calendly.com",
+      subject: "Canceled: Grassfed SDR Training",
+      preview: "Zoom link inside. Grassfed coaching.",
+    }),
+    booked
+  );
+  assert.equal(training.action, "skip_noise");
+  assert.equal(training.reason, "hiring_or_ops");
+});
+
+test("prospect-sent Accepted RSVPs are suppressed and declines and human replies still route", async () => {
+  const booked = lookups({
+    findBookedProspects: async () => [
+      { name: "Rich Gailey", email: "rich@gaileyenterprises.com", phone: null },
+    ],
+  });
+  const accepted = await decideEmailFilter(
+    mail({
+      fromEmail: "rich@gaileyenterprises.com",
+      fromName: "Rich Gailey",
+      subject: "Accepted: Rich Gailey and Matthew Schofield @ Grassfed Demo",
+      preview: "Rich Gailey accepted this invitation.",
+    }),
+    booked
+  );
+  assert.equal(accepted.action, "skip_noise");
+  assert.equal(accepted.reason, "routine_calendar_notice");
+
+  const reAccepted = await decideEmailFilter(
+    mail({
+      fromEmail: "rich@gaileyenterprises.com",
+      fromName: "Rich Gailey",
+      subject: "Re: Accepted: Rich Gailey and Matthew Schofield",
+    }),
+    booked
+  );
+  assert.equal(reAccepted.reason, "routine_calendar_notice");
+
+  const declined = await decideEmailFilter(
+    mail({
+      fromEmail: "rich@gaileyenterprises.com",
+      fromName: "Rich Gailey",
+      subject: "Declined: Rich Gailey and Matthew Schofield @ Grassfed Demo",
+      preview: "Rich Gailey declined this invitation.",
+    }),
+    booked
+  );
+  assert.equal(declined.action, "route_to_mia");
+  assert.equal(declined.reason, "booked_prospect_match");
+
+  const human = await decideEmailFilter(
+    mail({
+      fromEmail: "rich@gaileyenterprises.com",
+      fromName: "Rich Gailey",
+      subject: "Hey, I accepted the invite earlier but need to move it to 3pm",
+      body: "Hey, I accepted the invite earlier but need to move it to 3pm",
+    }),
+    booked
+  );
+  assert.equal(human.action, "route_to_mia");
+  assert.equal(human.reason, "booked_prospect_match");
+});
+
+test("SDR subjects skip even when the sender is a booked prospect", async () => {
+  const booked = lookups({
+    findBookedProspects: async () => [
+      { name: "Trainee Kim", email: "kim.geary@coldwellbankermoves.com", phone: null },
+    ],
+  });
+  const kickoff = await decideEmailFilter(
+    mail({
+      fromEmail: "kim.geary@coldwellbankermoves.com",
+      fromName: "Trainee Kim",
+      subject: "Grassfed SDR Kickoff",
+      body: "See you there.",
+    }),
+    booked
+  );
+  assert.equal(kickoff.action, "skip_noise");
+  assert.equal(kickoff.reason, "hiring_or_ops");
+
+  const comp = await decideEmailFilter(
+    mail({
+      fromEmail: "kim.geary@coldwellbankermoves.com",
+      subject: "Re: (*Comp Guide) Grassfed SDR Compensation Breakdown",
+    }),
+    booked
+  );
+  assert.equal(comp.action, "skip_noise");
+  assert.equal(comp.reason, "hiring_or_ops");
+
+  const signature = await decideEmailFilter(
+    mail({
+      fromEmail: "kim.geary@coldwellbankermoves.com",
+      fromName: "Trainee Kim",
+      subject: "Tomorrow's call",
+      preview: "Still on for the demo?",
+      body: "We're hiring! Please DocuSign the packet in my signature.",
+    }),
+    booked
+  );
+  assert.equal(signature.action, "route_to_mia");
+  assert.equal(signature.reason, "booked_prospect_match");
+});
+
+test("closer phone numbers in a calendar body do not match a prospect", () => {
+  assert.equal(
+    matchBookedProspect(
+      mail({
+        fromEmail: "billing@spotlightpixel.com",
+        fromName: "Spotlight",
+        subject: "Your listing",
+        body: "Call 774-275-8299 about the listing.",
+      }),
+      [{ name: "Vendor Lead", email: "vendor@example.com", phone: "7742758299" }],
+      { SENDBLUE_INTERNAL_GROUPS: "closers:+17742758299,+15550001111" }
+    ),
+    null
+  );
+});
+
+test("closer account email counts when To and Cc omit the inbox", () => {
+  assert.equal(
+    hitsCloserInbox(
+      mail({
+        toEmails: ["alias-forward@example.com"],
+        ccEmails: [],
+        accountEmail: "colin@grsfd.co",
+      })
+    ),
+    true
+  );
+  assert.equal(
+    hitsCloserInbox(
+      mail({
+        toEmails: ["someone@example.com"],
+        ccEmails: [],
+        accountId: "acct-colin",
+      }),
+      { MISSIVE_CLOSER_ACCOUNT_IDS: "acct-colin,acct-matthew" }
+    ),
+    true
+  );
+  assert.equal(
+    hitsCloserInbox(mail({ toEmails: ["someone@example.com"], ccEmails: [] })),
+    false
+  );
+});
+
+test("partial payloads do not copy conversation.authors onto the sender", () => {
+  const parsed = parseIncomingEmailPayload({
+    rule: { type: "incoming_email" },
+    conversation: {
+      id: "c-partial",
+      authors: [{ name: "Colin Schofield", address: "colin@grsfd.co" }],
+      latest_message: "m-partial",
+    },
+  });
+  assert.equal(parsed?.messageId, "m-partial");
+  assert.equal(parsed?.fromEmail, null);
+  assert.equal(parsed?.fromName, null);
 });

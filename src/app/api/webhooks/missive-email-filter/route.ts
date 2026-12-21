@@ -13,6 +13,7 @@ import {
   decideEmailFilter,
   emailFilterAiKey,
   emailFilterEnabled,
+  emailFilterPayloadDiagnostics,
   parseIncomingEmailPayload,
 } from "@/lib/demo-coordinator/email-filter";
 import {
@@ -46,11 +47,19 @@ export async function POST(request: NextRequest) {
   try {
     parsed = JSON.parse(rawBody);
   } catch {
+    console.info("missive email filter skipped", {
+      reason: "bad_json",
+      bodyLength: rawBody.length,
+    });
     return json({ ok: true, skipped: true, reason: "bad_json" });
   }
 
   const email = parseIncomingEmailPayload(parsed);
   if (!email) {
+    console.info("missive email filter skipped", {
+      reason: "unrecognized_payload",
+      ...emailFilterPayloadDiagnostics(parsed),
+    });
     return json({ ok: true, skipped: true, reason: "unrecognized_payload" });
   }
 
@@ -75,6 +84,16 @@ export async function POST(request: NextRequest) {
           return results[0]?.ok === true;
         },
       },
+    });
+
+    console.info("missive email filter decision", {
+      action: decision.action,
+      reason: decision.reason,
+      labeled: applied.labeled,
+      disposition: applied.disposition,
+      dryRun: !live,
+      hasConversationId: !!enriched.conversationId,
+      hasMessageId: !!enriched.messageId,
     });
 
     return json({
