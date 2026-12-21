@@ -309,7 +309,7 @@ test("SDR interview calendar rows never enter booked-prospect matching", () => {
   );
 });
 
-test("exact booked-prospect email wins over a hiring signature or hiring subject", async () => {
+test("exact booked-prospect email wins over hiring text in the body, not an SDR subject", async () => {
   const alimProspects: BookedProspect[] = [
     { name: "Alim Muhammad", email: "alim@example.com", phone: "3135550100" },
     { name: "Robin Orscheln", email: "robin@example.com", phone: null },
@@ -338,8 +338,8 @@ test("exact booked-prospect email wins over a hiring signature or hiring subject
     }),
     alimLookups
   );
-  assert.equal(contract.action, "route_to_mia");
-  assert.equal(contract.reason, "booked_prospect_match");
+  assert.equal(contract.action, "skip_noise");
+  assert.equal(contract.reason, "hiring_or_ops");
 
   const bank = await decideEmailFilter(
     mail({
@@ -350,7 +350,8 @@ test("exact booked-prospect email wins over a hiring signature or hiring subject
     }),
     alimLookups
   );
-  assert.equal(bank.action, "route_to_mia");
+  assert.equal(bank.action, "skip_noise");
+  assert.equal(bank.reason, "hiring_or_ops");
 
   const application = await decideEmailFilter(
     mail({
@@ -811,7 +812,103 @@ test("only actionable calendar and Calendly notices route to Mia", async () => {
     }),
     booked
   );
-  assert.equal(training.reason, "calendly_non_demo");
+  assert.equal(training.action, "skip_noise");
+  assert.equal(training.reason, "hiring_or_ops");
+});
+
+test("prospect-sent Accepted RSVPs are suppressed and declines and human replies still route", async () => {
+  const booked = lookups({
+    findBookedProspects: async () => [
+      { name: "Rich Gailey", email: "rich@gaileyenterprises.com", phone: null },
+    ],
+  });
+  const accepted = await decideEmailFilter(
+    mail({
+      fromEmail: "rich@gaileyenterprises.com",
+      fromName: "Rich Gailey",
+      subject: "Accepted: Rich Gailey and Matthew Schofield @ Grassfed Demo",
+      preview: "Rich Gailey accepted this invitation.",
+    }),
+    booked
+  );
+  assert.equal(accepted.action, "skip_noise");
+  assert.equal(accepted.reason, "routine_calendar_notice");
+
+  const reAccepted = await decideEmailFilter(
+    mail({
+      fromEmail: "rich@gaileyenterprises.com",
+      fromName: "Rich Gailey",
+      subject: "Re: Accepted: Rich Gailey and Matthew Schofield",
+    }),
+    booked
+  );
+  assert.equal(reAccepted.reason, "routine_calendar_notice");
+
+  const declined = await decideEmailFilter(
+    mail({
+      fromEmail: "rich@gaileyenterprises.com",
+      fromName: "Rich Gailey",
+      subject: "Declined: Rich Gailey and Matthew Schofield @ Grassfed Demo",
+      preview: "Rich Gailey declined this invitation.",
+    }),
+    booked
+  );
+  assert.equal(declined.action, "route_to_mia");
+  assert.equal(declined.reason, "booked_prospect_match");
+
+  const human = await decideEmailFilter(
+    mail({
+      fromEmail: "rich@gaileyenterprises.com",
+      fromName: "Rich Gailey",
+      subject: "Hey, I accepted the invite earlier but need to move it to 3pm",
+      body: "Hey, I accepted the invite earlier but need to move it to 3pm",
+    }),
+    booked
+  );
+  assert.equal(human.action, "route_to_mia");
+  assert.equal(human.reason, "booked_prospect_match");
+});
+
+test("SDR subjects skip even when the sender is a booked prospect", async () => {
+  const booked = lookups({
+    findBookedProspects: async () => [
+      { name: "Trainee Kim", email: "kim.geary@coldwellbankermoves.com", phone: null },
+    ],
+  });
+  const kickoff = await decideEmailFilter(
+    mail({
+      fromEmail: "kim.geary@coldwellbankermoves.com",
+      fromName: "Trainee Kim",
+      subject: "Grassfed SDR Kickoff",
+      body: "See you there.",
+    }),
+    booked
+  );
+  assert.equal(kickoff.action, "skip_noise");
+  assert.equal(kickoff.reason, "hiring_or_ops");
+
+  const comp = await decideEmailFilter(
+    mail({
+      fromEmail: "kim.geary@coldwellbankermoves.com",
+      subject: "Re: (*Comp Guide) Grassfed SDR Compensation Breakdown",
+    }),
+    booked
+  );
+  assert.equal(comp.action, "skip_noise");
+  assert.equal(comp.reason, "hiring_or_ops");
+
+  const signature = await decideEmailFilter(
+    mail({
+      fromEmail: "kim.geary@coldwellbankermoves.com",
+      fromName: "Trainee Kim",
+      subject: "Tomorrow's call",
+      preview: "Still on for the demo?",
+      body: "We're hiring! Please DocuSign the packet in my signature.",
+    }),
+    booked
+  );
+  assert.equal(signature.action, "route_to_mia");
+  assert.equal(signature.reason, "booked_prospect_match");
 });
 
 test("closer phone numbers in a calendar body do not match a prospect", () => {

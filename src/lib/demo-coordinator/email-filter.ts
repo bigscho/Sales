@@ -91,12 +91,26 @@ const CALENDLY_FROM = /calendly\.com$/i;
 
 const GOOGLE_CALENDAR_FROM = "calendar-notification@google.com";
 
-/** Routine notices Mia should not see. Actionable declines/cancels/updates stay. */
+/** Subject-line RSVP prefixes only. A sentence that merely says "accepted" is not one. */
 const ROUTINE_CALENDAR_SUBJECT =
-  /^\s*(accepted\s*:|new event\s*:)|\bdemo booked!?|\breconfirmed\b|\baction items\b/i;
+  /^(?:accepted\s*:|new event\s*:|demo booked!?\b|action items\b|reconfirmed\b)/i;
 
 const ACTIONABLE_CALENDAR_SUBJECT =
-  /^\s*(declined\s*:|cancell?ed\s*:|updated(?:\s+invitation)?\s*:|tentative\s*:)/i;
+  /^(?:declined\s*:|cancell?ed\s*:|updated(?:\s+invitation)?\s*:|tentative\s*:)/i;
+
+function stripReplyPrefixes(subject: string): string {
+  let line = subject.trim();
+  for (let i = 0; i < 5; i++) {
+    const next = line.replace(/^(?:re|fw|fwd)\s*:\s*/i, "");
+    if (next === line) break;
+    line = next.trim();
+  }
+  return line;
+}
+
+function noticeSubject(email: IncomingEmail): string {
+  return stripReplyPrefixes(email.subject || "");
+}
 
 const EMAIL_MESSAGE_TYPES = new Set(["email", "custom_email"]);
 
@@ -199,15 +213,16 @@ export function isAutomatedNoise(email: IncomingEmail): boolean {
 }
 
 export function calendarNoticeText(email: IncomingEmail): string {
-  return `${email.subject || ""}\n${email.preview || ""}`;
+  return noticeSubject(email);
 }
 
 export function isRoutineCalendarNotice(email: IncomingEmail): boolean {
-  return ROUTINE_CALENDAR_SUBJECT.test(calendarNoticeText(email));
+  if (isActionableCalendarNotice(email)) return false;
+  return ROUTINE_CALENDAR_SUBJECT.test(noticeSubject(email));
 }
 
 export function isActionableCalendarNotice(email: IncomingEmail): boolean {
-  return ACTIONABLE_CALENDAR_SUBJECT.test(calendarNoticeText(email));
+  return ACTIONABLE_CALENDAR_SUBJECT.test(noticeSubject(email));
 }
 
 export function looksLikeHiringOrOps(
@@ -653,13 +668,30 @@ export async function applyEmailFilterMutations(opts: {
   return { labeled: false, dryRun: false, disposition: "leave_open" };
 }
 
-function calendarNoticeDecision(email: IncomingEmail): EmailFilterDecision | null {
-  if (!isCalendarOrCalendlySender(email)) return null;
-  const text = `${email.subject}\n${email.preview}\n${email.body}\n${email.conversationSubject || ""}`;
-  if (isNonDemoMeetingText(text)) {
+/**
+ * Subject and preview only. Runs for every sender, before a booked-prospect
+ * match can route the mail. Body and signature text is intentionally ignored
+ * so "We're hiring!" under a real demo reply still reaches Mia.
+ */
+function subjectPreviewGate(email: IncomingEmail): EmailFilterDecision | null {
+  const head = `${email.subject || ""}\n${email.preview || ""}`;
+  if (looksLikeHiringOrOps(email, { includeBody: false })) {
+    return { action: "skip_noise", reason: "hiring_or_ops" };
+  }
+  if (isNonDemoMeetingText(head)) {
     return { action: "skip_noise", reason: "calendly_non_demo" };
   }
-  if (!isActionableCalendarNotice(email) || isRoutineCalendarNotice(email)) {
+  if (isRoutineCalendarNotice(email)) {
+    return { action: "skip_noise", reason: "routine_calendar_notice" };
+  }
+  return null;
+}
+
+function calendarNoticeDecision(email: IncomingEmail): EmailFilterDecision | null {
+  const gated = subjectPreviewGate(email);
+  if (gated) return gated;
+  // Non-actionable mail from Calendar/Calendly itself is still not a human reply.
+  if (isCalendarOrCalendlySender(email) && !isActionableCalendarNotice(email)) {
     return { action: "skip_noise", reason: "routine_calendar_notice" };
   }
   return null;
@@ -722,10 +754,12 @@ export async function decideEmailFilter(
   }
 
   const env = opts.env ?? process.env;
+  // Prospect-sent "Accepted:" RSVPs and SDR subjects never become a booking match.
+  const preMatch = subjectPreviewGate(email);
+  if (preMatch) return preMatch;
+
   const exact = matchBookedProspectExact(email, prospects, env);
   if (exact) {
-    const blocked = calendarNoticeDecision(email);
-    if (blocked) return blocked;
     return {
       action: "route_to_mia",
       reason: "booked_prospect_match",
