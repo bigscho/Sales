@@ -1,7 +1,8 @@
 // Mia demo-only email filter. Pure decision pipeline plus a thin orchestrator
 // with injected lookups. Fail-safe: existing clients are never routed; unknown
-// errors skip routing rather than guessing. Auto-close is a separate live-mode
-// mutation and fail-opens on DB/AI errors so a real demo prospect stays visible.
+// errors skip routing rather than guessing. Live mode is label-only: matched
+// demo mail gets the Demo Emails shared label; rejected mail is logged and
+// left untouched. This webhook never closes or archives a conversation.
 
 import { normalizeEmailLower, normalizePhone10 } from "./keys";
 import { isNonDemoMeetingText } from "./live-demos";
@@ -85,23 +86,8 @@ const DEMO_HINT =
 
 const EMAIL_MESSAGE_TYPES = new Set(["email", "custom_email"]);
 
-const FAIL_OPEN_REASONS = new Set([
-  "client_lookup_failed",
-  "ai_failed",
-  "ai_inconclusive",
-  "unrecognized",
-  "not_closer_inbox",
-  "fail_safe",
-]);
-
 export function emailFilterEnabled(env: EmailFilterEnv = process.env): boolean {
   return env.MISSIVE_EMAIL_FILTER_ENABLED === "true";
-}
-
-/** Independent kill switch. Defaults on whenever the filter itself is live. */
-export function emailFilterAutoCloseEnabled(env: EmailFilterEnv = process.env): boolean {
-  if (!emailFilterEnabled(env)) return false;
-  return env.MISSIVE_EMAIL_FILTER_AUTO_CLOSE !== "false";
 }
 
 export function emailFilterAiKey(env: EmailFilterEnv = process.env): string | null {
@@ -332,50 +318,25 @@ export function isSendBlueOrCustomChannel(
   return false;
 }
 
-/** Only confirmed email conversations may be auto-closed. Unknown channel = fail-open. */
-export function isClosableEmailConversation(
-  email: IncomingEmail,
-  env: EmailFilterEnv = process.env
-): boolean {
-  if (!email.conversationId) return false;
-  if (isSendBlueOrCustomChannel(email, env)) return false;
-  const type = (email.messageType || "").toLowerCase();
-  if (type && EMAIL_MESSAGE_TYPES.has(type)) return true;
-  if (email.fromEmail && email.fromEmail.includes("@")) return true;
-  if (email.ruleType === "incoming_email") return true;
-  return false;
-}
-
-export function shouldAutoCloseDecision(decision: EmailFilterDecision): boolean {
-  if (decision.action === "route_to_mia" || decision.action === "dry_run") return false;
-  if (FAIL_OPEN_REASONS.has(decision.reason)) return false;
-  if (decision.action === "exclude_client") return true;
-  if (decision.action === "skip_noise") return true;
-  if (decision.reason === "ai_not_demo") return true;
-  return false;
-}
-
-export function dryRunDisposition(decision: EmailFilterDecision): "would_route" | "would_close" | "would_leave_open" {
+export function dryRunDisposition(
+  decision: EmailFilterDecision
+): "would_route" | "would_leave_open" {
   if (decision.action === "route_to_mia") return "would_route";
-  if (shouldAutoCloseDecision(decision)) return "would_close";
   return "would_leave_open";
 }
 
 export interface EmailFilterMutations {
   label(conversationId: string, labelId: string): Promise<boolean>;
-  close(conversationId: string): Promise<boolean>;
 }
 
 export interface ApplyEmailFilterResult {
   labeled: boolean;
-  closed: boolean;
   dryRun: boolean;
-  disposition: "route_to_mia" | "close" | "leave_open" | "would_route" | "would_close" | "would_leave_open";
+  disposition: "route_to_mia" | "leave_open" | "would_route" | "would_leave_open";
 }
 
 export async function applyEmailFilterMutations(opts: {
   live: boolean;
-  autoCloseEnabled: boolean;
   decision: EmailFilterDecision;
   email: IncomingEmail;
   labelId?: string | null;
@@ -386,36 +347,34 @@ export async function applyEmailFilterMutations(opts: {
   const env = opts.env ?? process.env;
   const log = opts.log ?? ((message, extra) => console.info(message, extra || {}));
   const conversationId = opts.email.conversationId;
+  const skipChannel = isSendBlueOrCustomChannel(opts.email, env);
 
   if (!opts.live) {
-    const disposition = dryRunDisposition(opts.decision);
+    const disposition = skipChannel ? "would_leave_open" : dryRunDisposition(opts.decision);
     log("missive email filter dry-run", {
       disposition,
-      reason: opts.decision.reason,
+      reason: skipChannel ? "sendblue_or_custom_channel" : opts.decision.reason,
     });
-    return { labeled: false, closed: false, dryRun: true, disposition };
+    return { labeled: false, dryRun: true, disposition };
   }
 
-  if (opts.decision.action === "route_to_mia") {
+  if (opts.decision.action === "route_to_mia" && !skipChannel) {
     let labeled = false;
     if (opts.labelId && conversationId) {
       labeled = await opts.mutations.label(conversationId, opts.labelId);
     }
-    return { labeled, closed: false, dryRun: false, disposition: "route_to_mia" };
+    log("missive email filter labeled demo email", {
+      reason: opts.decision.reason,
+      labeled,
+    });
+    return { labeled, dryRun: false, disposition: "route_to_mia" };
   }
 
-  const canClose =
-    opts.autoCloseEnabled &&
-    shouldAutoCloseDecision(opts.decision) &&
-    isClosableEmailConversation(opts.email, env) &&
-    !!conversationId;
-
-  if (!canClose) {
-    return { labeled: false, closed: false, dryRun: false, disposition: "leave_open" };
-  }
-
-  const closed = await opts.mutations.close(conversationId!);
-  return { labeled: false, closed, dryRun: false, disposition: "close" };
+  log("missive email filter leave-open", {
+    action: opts.decision.action,
+    reason: skipChannel ? "sendblue_or_custom_channel" : opts.decision.reason,
+  });
+  return { labeled: false, dryRun: false, disposition: "leave_open" };
 }
 
 export async function decideEmailFilter(
@@ -423,9 +382,14 @@ export async function decideEmailFilter(
   lookups: EmailFilterLookups,
   opts: {
     now?: Date;
+    env?: EmailFilterEnv;
     classifyUnknown?: (email: IncomingEmail) => Promise<boolean | null>;
   } = {}
 ): Promise<EmailFilterDecision> {
+  if (isSendBlueOrCustomChannel(email, opts.env ?? process.env)) {
+    return { action: "skip", reason: "sendblue_or_custom_channel" };
+  }
+
   if (!hitsCloserInbox(email)) {
     return { action: "skip", reason: "not_closer_inbox" };
   }

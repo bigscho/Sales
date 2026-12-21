@@ -132,8 +132,7 @@ id, calendarEventId (unique), reason, dismissedAt
 | `RESEND_API_KEY` | Resend HTTP API key for reconnect emails (grsfd.co verified sending domain) |
 | `ANTHROPIC_API_KEY` | UNUSED (AI recap cut 2026-09-29; set in prod, safe to delete). Optional fallback for Missive email-filter AI triage. |
 | `RECONNECT_FROM_FALLBACK` | Optional from-address when a closer has no `TeamMember.email` (default colin@grsfd.co) |
-| `MISSIVE_EMAIL_FILTER_ENABLED` | `"true"` labels Mia demo emails and auto-closes rejected non-demo email conversations in Missive; unset/false = dry-run |
-| `MISSIVE_EMAIL_FILTER_AUTO_CLOSE` | Optional kill switch. Unset = auto-close whenever the filter is live; `"false"` = label only, never close |
+| `MISSIVE_EMAIL_FILTER_ENABLED` | `"true"` labels matched Mia demo emails only; rejected mail is logged and left untouched. Never closes or archives Missive conversations. unset/false = dry-run |
 | `MISSIVE_LABEL_MIA_DEMO_EMAIL_ID` | Shared Missive label applied when an email is routed to Mia |
 | `MISSIVE_EMAIL_FILTER_AI_API_KEY` | Optional AI key for unknown-sender triage; falls back to `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` |
 
@@ -148,7 +147,7 @@ id, calendarEventId (unique), reason, dismissedAt
 | `POST /api/webhooks/stripe` | payment_intent.succeeded → creates payment, classifies MRR/one-time + new/returning, auto-matches to demo |
 | `POST /api/webhooks/fireflies` | Transcription completed → matches to demo, marks showed |
 | `POST /api/webhooks/missive` | Missive outgoing custom-channel reply → SendBlue group |
-| `POST /api/webhooks/missive-email-filter` | Incoming closer-inbox email → exclude clients, hiring/SDR/ops mail, and noise; label booked demo prospects for Mia; live mode auto-closes rejected email conversations in Missive only |
+| `POST /api/webhooks/missive-email-filter` | Incoming closer-inbox email → exclude clients, hiring/SDR/ops mail, noise, and SendBlue/custom-channel threads; label booked demo prospects for Mia. Label-only: never closes or archives any conversation |
 
 ### Sync Crons (scheduled polling)
 | Route | Schedule | Purpose |

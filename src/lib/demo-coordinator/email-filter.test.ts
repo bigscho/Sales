@@ -3,17 +3,14 @@ import test from "node:test";
 import {
   applyEmailFilterMutations,
   decideEmailFilter,
-  emailFilterAutoCloseEnabled,
   emailFilterEnabled,
   isAutomatedNoise,
-  isClosableEmailConversation,
   isNonDemoBookedProspect,
   isSendBlueOrCustomChannel,
   looksLikeHiringOrOps,
   matchBookedProspect,
   parseAiTriageResponse,
   parseIncomingEmailPayload,
-  shouldAutoCloseDecision,
   type BookedProspect,
   type EmailFilterLookups,
   type IncomingEmail,
@@ -53,18 +50,6 @@ test("filter stays dry-run unless MISSIVE_EMAIL_FILTER_ENABLED is exactly true",
   assert.equal(emailFilterEnabled({}), false);
   assert.equal(emailFilterEnabled({ MISSIVE_EMAIL_FILTER_ENABLED: "yes" }), false);
   assert.equal(emailFilterEnabled({ MISSIVE_EMAIL_FILTER_ENABLED: "true" }), true);
-});
-
-test("auto-close defaults on in live mode and respects the independent kill switch", () => {
-  assert.equal(emailFilterAutoCloseEnabled({}), false);
-  assert.equal(emailFilterAutoCloseEnabled({ MISSIVE_EMAIL_FILTER_ENABLED: "true" }), true);
-  assert.equal(
-    emailFilterAutoCloseEnabled({
-      MISSIVE_EMAIL_FILTER_ENABLED: "true",
-      MISSIVE_EMAIL_FILTER_AUTO_CLOSE: "false",
-    }),
-    false
-  );
 });
 
 test("booked prospect matches on email, display name, or phone in the body", () => {
@@ -251,7 +236,6 @@ test("Alim Muhammad hiring/contract/bank-details mail is hard-excluded even with
   );
   assert.equal(contract.action, "skip_noise");
   assert.equal(contract.reason, "hiring_or_ops");
-  assert.equal(shouldAutoCloseDecision(contract), true);
 
   const bank = await decideEmailFilter(
     mail({
@@ -263,7 +247,6 @@ test("Alim Muhammad hiring/contract/bank-details mail is hard-excluded even with
     alimLookups
   );
   assert.equal(bank.action, "skip_noise");
-  assert.equal(shouldAutoCloseDecision(bank), true);
 
   const application = await decideEmailFilter(
     mail({
@@ -312,7 +295,6 @@ test("paying client hold-up mail on admin@ stays a client exclusion", async () =
     })
   );
   assert.equal(d.action, "exclude_client");
-  assert.equal(shouldAutoCloseDecision(d), true);
 });
 
 test("Declined demo prospect mail still routes to Mia", async () => {
@@ -331,7 +313,6 @@ test("Declined demo prospect mail still routes to Mia", async () => {
   );
   assert.equal(d.action, "route_to_mia");
   assert.equal(d.matchedProspect, "Robin Orscheln");
-  assert.equal(shouldAutoCloseDecision(d), false);
 });
 
 test("looksLikeHiringOrOps catches contractor and digest subjects", () => {
@@ -343,77 +324,196 @@ test("looksLikeHiringOrOps catches contractor and digest subjects", () => {
   );
 });
 
-test("live mode auto-closes rejected email and labels matched demo mail", async () => {
+test("live mode labels matched demo mail and never closes rejected email", async () => {
   const calls: string[] = [];
   const mutations = {
     label: async (id: string, labelId: string) => {
       calls.push(`label:${id}:${labelId}`);
       return true;
     },
-    close: async (id: string) => {
-      calls.push(`close:${id}`);
+  };
+
+  const rejectedEmail = mail({
+    conversationId: "conv-reject",
+    fromEmail: "invoice@stripe.com",
+    fromName: "Stripe",
+    subject: "Your receipt",
+    messageType: "email",
+  });
+  const rejected = await decideEmailFilter(rejectedEmail, lookups());
+  const leftOpen = await applyEmailFilterMutations({
+    live: true,
+    decision: rejected,
+    email: rejectedEmail,
+    labelId: "label-mia-demo",
+    mutations,
+  });
+  assert.equal(leftOpen.labeled, false);
+  assert.equal(leftOpen.disposition, "leave_open");
+  assert.deepEqual(calls, []);
+
+  const routed = await applyEmailFilterMutations({
+    live: true,
+    decision: { action: "route_to_mia", reason: "booked_prospect_match" },
+    email: mail({ conversationId: "conv-demo", messageType: "email" }),
+    labelId: "label-mia-demo",
+    mutations,
+  });
+  assert.equal(routed.labeled, true);
+  assert.equal(routed.disposition, "route_to_mia");
+  assert.deepEqual(calls, ["label:conv-demo:label-mia-demo"]);
+});
+
+test("live rejected non-demo emails never trigger a Missive close or archive mutation", async () => {
+  const missiveCalls: Array<{ method: string; body: string }> = [];
+  const mutations = {
+    label: async (id: string, labelId: string) => {
+      missiveCalls.push({
+        method: "PATCH",
+        body: JSON.stringify({
+          conversations: [{ id, add_shared_labels: [labelId] }],
+        }),
+      });
       return true;
     },
   };
 
-  const rejected = await decideEmailFilter(
+  const cases: IncomingEmail[] = [
     mail({
+      conversationId: "conv-client",
+      fromEmail: "client@realty.com",
+      fromName: "Pat Client",
+      subject: "Campaign is live — billing question",
+      messageType: "email",
+    }),
+    mail({
+      conversationId: "conv-noise",
       fromEmail: "invoice@stripe.com",
       fromName: "Stripe",
       subject: "Your receipt",
       messageType: "email",
     }),
-    lookups()
-  );
-  const closed = await applyEmailFilterMutations({
-    live: true,
-    autoCloseEnabled: true,
-    decision: rejected,
-    email: mail({
-      conversationId: "conv-reject",
-      fromEmail: "invoice@stripe.com",
+    mail({
+      conversationId: "conv-ai",
+      fromEmail: "vendor@example.com",
+      fromName: "Vendor",
+      subject: "Checking in",
+      preview: "Following up on last week.",
       messageType: "email",
     }),
-    labelId: "label-mia",
-    mutations,
-  });
-  assert.equal(closed.closed, true);
-  assert.equal(closed.labeled, false);
-  assert.deepEqual(calls, ["close:conv-reject"]);
+  ];
 
-  calls.length = 0;
-  const routed = await applyEmailFilterMutations({
-    live: true,
-    autoCloseEnabled: true,
-    decision: { action: "route_to_mia", reason: "booked_prospect_match" },
-    email: mail({ conversationId: "conv-demo", messageType: "email" }),
-    labelId: "label-mia",
-    mutations,
+  const clientLookups = lookups({
+    findClientByEmail: async (email) =>
+      email === "client@realty.com"
+        ? { email, name: "Pat Client", reason: "existing_client_deal_closed_won" }
+        : null,
   });
-  assert.equal(routed.labeled, true);
-  assert.equal(routed.closed, false);
-  assert.deepEqual(calls, ["label:conv-demo:label-mia"]);
+
+  for (const email of cases) {
+    const decision = await decideEmailFilter(email, clientLookups, {
+      classifyUnknown: async () => false,
+    });
+    assert.notEqual(decision.action, "route_to_mia");
+    const result = await applyEmailFilterMutations({
+      live: true,
+      decision,
+      email,
+      labelId: "label-mia-demo",
+      mutations,
+    });
+    assert.equal(result.labeled, false);
+    assert.equal(result.disposition, "leave_open");
+  }
+
+  assert.deepEqual(missiveCalls, []);
 });
 
-test("dry-run mode performs zero label or close mutations", async () => {
+test("SDR hiring, contract, and bank-details emails are rejected and not labeled", async () => {
+  const alimProspects: BookedProspect[] = [
+    { name: "Alim Muhammad", email: "alim@example.com", phone: "3135550100" },
+  ];
+  const alimLookups = lookups({ findBookedProspects: async () => alimProspects });
+  const calls: string[] = [];
+  const mutations = {
+    label: async (id: string, labelId: string) => {
+      calls.push(`label:${id}:${labelId}`);
+      return true;
+    },
+  };
+
+  const samples: IncomingEmail[] = [
+    mail({
+      conversationId: "conv-contract",
+      fromEmail: "alim@example.com",
+      fromName: "Alim Muhammad",
+      subject: "CONTRACT NEGOTIATION",
+      preview: "Please review the contractor agreement.",
+      messageType: "email",
+    }),
+    mail({
+      conversationId: "conv-bank",
+      fromEmail: "alim@example.com",
+      fromName: "Alim Muhammad",
+      subject: "Re: Bank Details Adjustment",
+      preview: "Updated payout account.",
+      messageType: "email",
+    }),
+    mail({
+      conversationId: "conv-hire",
+      fromEmail: "jobs@example.com",
+      fromName: "Hiring Bot",
+      subject: "New application: Sales Development Representative",
+      messageType: "email",
+    }),
+    mail({
+      conversationId: "conv-docusign",
+      fromEmail: "docusign@example.com",
+      fromName: "DocuSign",
+      subject: "Please sign Exhibit B",
+      messageType: "email",
+    }),
+    mail({
+      conversationId: "conv-interview",
+      fromEmail: "alim@example.com",
+      fromName: "Alim Muhammad",
+      subject: "SDR interview follow-up",
+      messageType: "email",
+    }),
+  ];
+
+  for (const email of samples) {
+    const decision = await decideEmailFilter(email, alimLookups);
+    assert.equal(decision.action, "skip_noise");
+    assert.equal(decision.reason, "hiring_or_ops");
+    const result = await applyEmailFilterMutations({
+      live: true,
+      decision,
+      email,
+      labelId: "label-mia-demo",
+      mutations,
+    });
+    assert.equal(result.labeled, false);
+    assert.equal(result.disposition, "leave_open");
+  }
+
+  assert.deepEqual(calls, []);
+});
+
+test("dry-run mode performs zero label mutations", async () => {
   const calls: string[] = [];
   const mutations = {
     label: async () => {
       calls.push("label");
       return true;
     },
-    close: async () => {
-      calls.push("close");
-      return true;
-    },
   };
   const logs: Array<Record<string, unknown> | undefined> = [];
   const rejected = await applyEmailFilterMutations({
     live: false,
-    autoCloseEnabled: false,
     decision: { action: "skip_noise", reason: "hiring_or_ops" },
     email: mail({ conversationId: "conv-1", messageType: "email" }),
-    labelId: "label-mia",
+    labelId: "label-mia-demo",
     mutations,
     log: (_msg, extra) => {
       logs.push(extra);
@@ -421,25 +521,23 @@ test("dry-run mode performs zero label or close mutations", async () => {
   });
   const routed = await applyEmailFilterMutations({
     live: false,
-    autoCloseEnabled: false,
     decision: { action: "route_to_mia", reason: "booked_prospect_match" },
     email: mail({ conversationId: "conv-2", messageType: "email" }),
-    labelId: "label-mia",
+    labelId: "label-mia-demo",
     mutations,
     log: (_msg, extra) => {
       logs.push(extra);
     },
   });
   assert.deepEqual(calls, []);
-  assert.equal(rejected.disposition, "would_close");
+  assert.equal(rejected.disposition, "would_leave_open");
   assert.equal(routed.disposition, "would_route");
-  assert.equal(rejected.closed, false);
   assert.equal(routed.labeled, false);
-  assert.equal(logs[0]?.disposition, "would_close");
+  assert.equal(logs[0]?.disposition, "would_leave_open");
   assert.equal(logs[1]?.disposition, "would_route");
 });
 
-test("SendBlue / custom-channel conversations are never auto-closed", async () => {
+test("SendBlue / custom-channel conversations are skipped and never labeled", async () => {
   const sendblue = mail({
     conversationId: "conv-sb",
     fromEmail: null,
@@ -452,31 +550,33 @@ test("SendBlue / custom-channel conversations are never auto-closed", async () =
     externalId: "sb-msg:handle-1",
   });
   assert.equal(isSendBlueOrCustomChannel(sendblue, { MISSIVE_CUSTOM_CHANNEL_ID: "chan-1" }), true);
-  assert.equal(isClosableEmailConversation(sendblue, { MISSIVE_CUSTOM_CHANNEL_ID: "chan-1" }), false);
+
+  const decision = await decideEmailFilter(sendblue, lookups(), {
+    env: { MISSIVE_CUSTOM_CHANNEL_ID: "chan-1" },
+  });
+  assert.equal(decision.action, "skip");
+  assert.equal(decision.reason, "sendblue_or_custom_channel");
 
   const calls: string[] = [];
   const result = await applyEmailFilterMutations({
     live: true,
-    autoCloseEnabled: true,
-    decision: { action: "skip_noise", reason: "automated_noise" },
+    decision: { action: "route_to_mia", reason: "booked_prospect_match" },
     email: sendblue,
     env: { MISSIVE_CUSTOM_CHANNEL_ID: "chan-1" },
+    labelId: "label-mia-demo",
     mutations: {
       label: async () => {
         calls.push("label");
         return true;
       },
-      close: async () => {
-        calls.push("close");
-        return true;
-      },
     },
   });
-  assert.equal(result.closed, false);
+  assert.equal(result.labeled, false);
+  assert.equal(result.disposition, "leave_open");
   assert.deepEqual(calls, []);
 });
 
-test("fail-open on AI/DB error never auto-closes an unknown human email", async () => {
+test("fail-open on AI/DB error never labels or mutates an unknown human email", async () => {
   const unknown = mail({
     fromEmail: "agent.personal@gmail.com",
     fromName: "Alex Agent",
@@ -493,7 +593,6 @@ test("fail-open on AI/DB error never auto-closes an unknown human email", async 
     })
   );
   assert.equal(dbFail.reason, "client_lookup_failed");
-  assert.equal(shouldAutoCloseDecision(dbFail), false);
 
   const aiFail = await decideEmailFilter(unknown, lookups(), {
     classifyUnknown: async () => {
@@ -501,27 +600,22 @@ test("fail-open on AI/DB error never auto-closes an unknown human email", async 
     },
   });
   assert.equal(aiFail.reason, "ai_failed");
-  assert.equal(shouldAutoCloseDecision(aiFail), false);
 
   const calls: string[] = [];
   for (const decision of [dbFail, aiFail]) {
     const result = await applyEmailFilterMutations({
       live: true,
-      autoCloseEnabled: true,
       decision,
       email: unknown,
+      labelId: "label-mia-demo",
       mutations: {
         label: async () => {
           calls.push("label");
           return true;
         },
-        close: async () => {
-          calls.push("close");
-          return true;
-        },
       },
     });
-    assert.equal(result.closed, false);
+    assert.equal(result.labeled, false);
     assert.equal(result.disposition, "leave_open");
   }
   assert.deepEqual(calls, []);
