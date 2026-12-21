@@ -19,6 +19,15 @@ import type {
   SidebarDemoCard,
 } from "@/lib/demo-coordinator/sidebar-data";
 import type { CallOutcome } from "@/lib/demo-coordinator/call-log";
+import {
+  hasCustomOrder,
+  mergeCustomOrder,
+  orderStorageKey,
+  parseSavedOrder,
+  reorderKeys,
+  type SidebarOrderTab,
+} from "@/lib/demo-coordinator/list-order";
+import { SortableList } from "./SortableList";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 declare global {
@@ -149,10 +158,10 @@ function missiveOpenUrl(url: string) {
   else window.open(url, "_blank", "noopener");
 }
 
-function missiveNavigate(conversationId: string) {
+function missiveOpenConversation(conversationId: string) {
   const M = missive();
-  if (M?.navigate) M.navigate({ conversationId });
-  else if (M?.openConversation) M.openConversation(conversationId);
+  if (M?.openConversation) M.openConversation(conversationId);
+  else if (M?.navigate) M.navigate({ conversationId });
 }
 
 // ─── Formatting ──────────────────────────────────────────────────────────────
@@ -287,6 +296,22 @@ const S = {
     padding: 8,
     marginBottom: 8,
     background: "var(--missive-conversation-list-background-color)",
+  },
+  row: {
+    borderBottom: "1px solid var(--missive-light-border-color)",
+    background: "var(--missive-conversation-list-background-color)",
+  },
+  iconBtn: {
+    minHeight: 28,
+    minWidth: 28,
+    padding: "0 6px",
+    borderRadius: 6,
+    border: "1px solid var(--missive-light-border-color)",
+    background: "var(--missive-light-active-color)",
+    cursor: "pointer",
+    fontSize: 12,
+    color: "var(--missive-text-color-a)",
+    lineHeight: "26px",
   },
   muted: { color: "var(--missive-text-color-c)", fontSize: 12 },
   btn: {
@@ -508,7 +533,14 @@ function Notes({
   );
 }
 
-// ─── Demo card (Confirms + Today) ────────────────────────────────────────────
+// ─── Compact demo row + drill-down (Confirms + Today) ────────────────────────
+
+function inviteHint(status: string | null): string | null {
+  if (status === "accepted") return "Calendar invite accepted";
+  if (status === "declined") return "Calendar invite declined";
+  if (status === "tentative") return "Calendar invite tentative";
+  return null;
+}
 
 function DemoCard({
   card,
@@ -516,20 +548,25 @@ function DemoCard({
   now,
   onAction,
   onNoShow,
-  onFindChat,
+  onOpenChat,
+  dragHandle,
 }: {
   card: SidebarDemoCard;
   mode: "confirms" | "today";
   now: Date;
   onAction: (itemId: string, body: Record<string, unknown>) => Promise<void>;
   onNoShow?: (card: SidebarDemoCard) => Promise<void>;
-  onFindChat: (groupId: string) => Promise<string | null>;
+  onOpenChat: (card: SidebarDemoCard) => Promise<{ conversationId: string | null; message: string | null }>;
+  dragHandle?: React.ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
+  const [chatMsg, setChatMsg] = useState<string | null>(null);
   const time = demoTimeLabel(card);
   const phoneDisplay = fmtPhone(card.prospectPhone);
   const tel = telHref(card.prospectPhone);
+  const confirmed = card.confirmStatus === "confirmed";
+  const hint = inviteHint(card.inviteStatus);
 
   const urgency = useMemo(() => {
     if (mode !== "today" || !card.demoDate) return null;
@@ -546,15 +583,16 @@ function DemoCard({
   }, [mode, card.demoDate, now]);
 
   const openChat = async () => {
-    if (card.conversationId) {
-      missiveNavigate(card.conversationId);
-      return;
-    }
-    if (!card.groupId) return;
     setChatBusy(true);
+    setChatMsg(null);
     try {
-      const conv = await onFindChat(card.groupId);
-      if (conv) missiveNavigate(conv);
+      if (card.conversationId) {
+        missiveOpenConversation(card.conversationId);
+        return;
+      }
+      const result = await onOpenChat(card);
+      if (result.conversationId) missiveOpenConversation(result.conversationId);
+      else setChatMsg(result.message || "No SendBlue group for this prospect");
     } finally {
       setChatBusy(false);
     }
@@ -573,154 +611,211 @@ function DemoCard({
     }
   };
 
-  const confirmed = card.confirmStatus === "confirmed";
-
   return (
     <div
       style={{
-        ...S.card,
-        ...(confirmed ? { opacity: 0.75 } : {}),
-        ...(card.callAttempts >= 3 && !confirmed ? { opacity: 0.6 } : {}),
+        ...S.row,
+        ...(confirmed ? { opacity: 0.78 } : {}),
+        ...(card.callAttempts >= 3 && !confirmed ? { opacity: 0.62 } : {}),
       }}
     >
-      {/* Row 1: name + time + urgency/unread */}
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
-        <div style={{ fontWeight: 600, minWidth: 0, overflowWrap: "anywhere" }}>
+      <div
+        className="missive-demo-row"
+        onClick={() => setExpanded(!expanded)}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          minHeight: 40,
+          maxHeight: expanded ? undefined : 44,
+          padding: "4px 4px",
+          cursor: "pointer",
+        }}
+      >
+        {dragHandle}
+        <div style={{ width: 62, flex: "0 0 62px", fontSize: 11, whiteSpace: "nowrap" }}>
+          {card.demoDate ? fmtTime(card.demoDate, ET) : "—"}
+        </div>
+        <div
+          style={{
+            flex: 1,
+            minWidth: 0,
+            fontWeight: 600,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+          title={card.prospectName}
+        >
           {card.unread && (
             <span
               title="New inbound text"
               style={{
                 display: "inline-block",
-                width: 8,
-                height: 8,
+                width: 7,
+                height: 7,
                 borderRadius: 4,
                 background: "var(--missive-blue-color)",
-                marginRight: 5,
+                marginRight: 4,
               }}
             />
           )}
           {card.prospectName}
         </div>
-        <div style={{ textAlign: "right", whiteSpace: "nowrap" }}>
-          <div>{time.et}</div>
-          {time.local && <div style={S.muted}>· {time.local}</div>}
-        </div>
-      </div>
-
-      {/* Row 2: closer chip + badges */}
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 4, alignItems: "center" }}>
-        <Badge tone="muted">
-          {card.closerName || (card.calendarLabel ? "Unassigned · Shared" : "Unassigned")}
-        </Badge>
-        {urgency && <Badge tone={urgency.tone}>{urgency.label}</Badge>}
-        {confirmed && <Badge tone="green">Confirmed</Badge>}
-        {card.confirmStatus === "reschedule_requested" && <Badge tone="amber">Resched req.</Badge>}
-        {card.confirmStatus === "cancelled" && <Badge tone="red">Canceled</Badge>}
-        {card.inviteStatus === "declined" && <Badge tone="red">Declined invite</Badge>}
-        {card.inviteStatus === "accepted" && <Badge tone="green">✓ invite</Badge>}
-        {card.optedOut && <Badge tone="amber">SMS opted out · call only</Badge>}
-        {(card.dbMismatch || card.statusMismatch) && (
-          <Badge tone="amber">Records disagree · check calendar</Badge>
-        )}
-        {card.possibleDuplicate && <Badge tone="amber">Possible duplicate</Badge>}
-        {card.isNew && <Badge tone="green">New</Badge>}
-        {card.movedFrom && (
-          <Badge tone="amber">Moved: was {fmtTime(card.movedFrom, ET)}</Badge>
-        )}
-      </div>
-
-      {/* Row 3: listing address (prominent) */}
-      <div style={{ marginTop: 5 }}>
-        {card.addressKind === "listing" && card.listingAddress ? (
-          <div style={{ display: "flex", gap: 4, alignItems: "baseline", minWidth: 0 }}>
-            <div
-              style={{
-                fontWeight: 600,
-                whiteSpace: expanded ? "normal" : "nowrap",
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                cursor: "pointer",
-                overflowWrap: "anywhere",
-              }}
-              onClick={() => setExpanded(!expanded)}
-              title={card.listingAddress}
-            >
-              {card.listingAddress}
-            </div>
-            <button
-              style={{ ...S.btn, minHeight: 26, padding: "0 6px" }}
-              onClick={() => missiveCopy(card.listingAddress!)}
-              title="Copy address"
-            >
-              ⧉
-            </button>
-          </div>
-        ) : card.addressKind === "area_only" ? (
-          <span style={S.muted}>Area only: {card.listingAddress || "—"}</span>
-        ) : (
-          <span style={S.muted}>No listing address submitted</span>
-        )}
-      </div>
-
-      {/* Row 4: phone + actions */}
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 6, alignItems: "center" }}>
-        {phoneDisplay && tel ? (
-          <>
-            <a href={tel} style={{ ...S.btn, textDecoration: "none", display: "inline-flex", alignItems: "center" }}>
-              📞 {phoneDisplay}
-            </a>
-            <button
-              style={{ ...S.btn, minHeight: 32, padding: "4px 8px" }}
-              onClick={() => missiveCopy(`+1${String(card.prospectPhone).replace(/\D/g, "").slice(-10)}`)}
-              title="Copy phone"
-            >
-              ⧉
-            </button>
-          </>
-        ) : (
-          <span style={S.muted}>No phone on file</span>
-        )}
-        <button
-          style={{ ...S.btn, ...(card.conversationId || card.groupId ? {} : { opacity: 0.45, cursor: "default" }) }}
-          disabled={chatBusy || (!card.conversationId && !card.groupId)}
-          onClick={() => void openChat()}
+        <span
+          title={`${card.callAttempts} of 3 calls`}
+          style={{
+            ...S.muted,
+            fontVariantNumeric: "tabular-nums",
+            fontSize: 11,
+            flex: "0 0 auto",
+          }}
         >
-          💬 {card.conversationId ? "Group" : card.groupId ? (chatBusy ? "Finding…" : "Find chat") : "No group"}
-        </button>
-        <button
-          style={{ ...S.btn, ...(card.prospectEmail ? {} : { opacity: 0.45, cursor: "default" }) }}
-          disabled={!card.prospectEmail}
-          onClick={email}
-        >
-          ✉ Email{card.closerName ? ` as ${card.closerName}` : ""}
-        </button>
-        {card.htmlLink && (
-          <button style={S.btn} onClick={() => missiveOpenUrl(card.htmlLink!)}>
-            📆 Cal
-          </button>
+          {card.callAttempts}/3
+        </span>
+        {confirmed && (
+          <span title="Mia confirmed" style={{ ...S.green, fontSize: 13, flex: "0 0 auto" }}>
+            ✓
+          </span>
         )}
-        {mode === "today" && onNoShow && !confirmed && (
-          <button style={{ ...S.btn, ...S.amber }} onClick={() => void onNoShow(card)}>
-            No-Show → Reschedule
-          </button>
-        )}
-      </div>
-
-      {/* Row 5: call pills + set status */}
-      <CallPills card={card} onAction={onAction} />
-      {card.itemId && !confirmed && (
-        <div style={{ marginTop: 4 }}>
-          <button
-            style={{ ...S.btn, ...S.green, minHeight: 28 }}
-            onClick={() => void onAction(card.itemId!, { confirmStatus: "confirmed" })}
-            title="Set status without logging a call (confirmed by text/email)"
+        {tel && (
+          <a
+            href={tel}
+            title="Call"
+            onClick={(e) => e.stopPropagation()}
+            style={{ ...S.iconBtn, textDecoration: "none", display: "inline-flex", alignItems: "center" }}
           >
-            Set ✅ Confirmed (no call)
-          </button>
+            📞
+          </a>
+        )}
+        <button
+          title="Open Chat"
+          style={S.iconBtn}
+          disabled={chatBusy}
+          onClick={(e) => {
+            e.stopPropagation();
+            void openChat();
+          }}
+        >
+          {chatBusy ? "…" : "💬"}
+        </button>
+        <button
+          title={expanded ? "Collapse" : "Expand"}
+          style={S.iconBtn}
+          onClick={(e) => {
+            e.stopPropagation();
+            setExpanded(!expanded);
+          }}
+        >
+          {expanded ? "▴" : "▾"}
+        </button>
+      </div>
+
+      {expanded && (
+        <div style={{ padding: "0 6px 8px" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 4, alignItems: "center" }}>
+            <Badge tone="muted">
+              {card.closerName || (card.calendarLabel ? "Unassigned · Shared" : "Unassigned")}
+            </Badge>
+            {card.calendarLabel && !card.closerName && (
+              <Badge tone="muted">{card.calendarLabel}</Badge>
+            )}
+            {urgency && <Badge tone={urgency.tone}>{urgency.label}</Badge>}
+            {confirmed && <Badge tone="green">Confirmed</Badge>}
+            {card.confirmStatus === "reschedule_requested" && <Badge tone="amber">Resched req.</Badge>}
+            {card.confirmStatus === "cancelled" && <Badge tone="red">Canceled</Badge>}
+            {hint && <Badge tone="muted">{hint}</Badge>}
+            {card.optedOut && <Badge tone="amber">SMS opted out · call only</Badge>}
+            {(card.dbMismatch || card.statusMismatch) && (
+              <Badge tone="amber">Records disagree · check calendar</Badge>
+            )}
+            {card.possibleDuplicate && <Badge tone="amber">Possible duplicate</Badge>}
+            {card.isNew && <Badge tone="green">New</Badge>}
+            {card.movedFrom && (
+              <Badge tone="amber">Moved: was {fmtTime(card.movedFrom, ET)}</Badge>
+            )}
+          </div>
+          {time.local && <div style={{ ...S.muted, marginTop: 4 }}>Prospect local: {time.local}</div>}
+
+          <div style={{ marginTop: 6 }}>
+            {card.addressKind === "listing" && card.listingAddress ? (
+              <div style={{ display: "flex", gap: 4, alignItems: "baseline", minWidth: 0 }}>
+                <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{card.listingAddress}</div>
+                <button
+                  style={{ ...S.btn, minHeight: 26, padding: "0 6px" }}
+                  onClick={() => missiveCopy(card.listingAddress!)}
+                  title="Copy address"
+                >
+                  Copy
+                </button>
+              </div>
+            ) : card.addressKind === "area_only" ? (
+              <span style={S.muted}>Area only: {card.listingAddress || "—"}</span>
+            ) : (
+              <span style={S.muted}>No listing address submitted</span>
+            )}
+          </div>
+
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 6, alignItems: "center" }}>
+            {phoneDisplay && tel ? (
+              <>
+                <a
+                  href={tel}
+                  style={{ ...S.btn, textDecoration: "none", display: "inline-flex", alignItems: "center" }}
+                >
+                  Call {phoneDisplay}
+                </a>
+                <button
+                  style={{ ...S.btn, minHeight: 32, padding: "4px 8px" }}
+                  onClick={() =>
+                    missiveCopy(`+1${String(card.prospectPhone).replace(/\D/g, "").slice(-10)}`)
+                  }
+                  title="Copy phone"
+                >
+                  Copy phone
+                </button>
+              </>
+            ) : (
+              <span style={S.muted}>No phone on file</span>
+            )}
+            <button style={S.btn} disabled={chatBusy} onClick={() => void openChat()}>
+              {chatBusy ? "Opening…" : "Open Chat"}
+            </button>
+            <button
+              style={{ ...S.btn, ...(card.prospectEmail ? {} : { opacity: 0.45, cursor: "default" }) }}
+              disabled={!card.prospectEmail}
+              onClick={email}
+            >
+              Email{card.closerName ? ` as ${card.closerName}` : ""}
+            </button>
+            {card.htmlLink && (
+              <button style={S.btn} onClick={() => missiveOpenUrl(card.htmlLink!)}>
+                Calendar
+              </button>
+            )}
+            {card.itemId && !confirmed && (
+              <button
+                style={{ ...S.btn, ...S.green }}
+                onClick={() =>
+                  void onAction(card.itemId!, { confirmStatus: "confirmed", confirmSource: "sidebar" })
+                }
+                title="Mia called and confirmed this prospect"
+              >
+                Mark Confirmed
+              </button>
+            )}
+            {mode === "today" && onNoShow && !confirmed && (
+              <button style={{ ...S.btn, ...S.amber }} onClick={() => void onNoShow(card)}>
+                No-Show → Reschedule
+              </button>
+            )}
+          </div>
+          {chatMsg && <div style={{ ...S.amber, marginTop: 4, fontSize: 12 }}>{chatMsg}</div>}
+
+          <CallPills card={card} onAction={onAction} />
+          <Notes card={card} onAction={onAction} />
         </div>
       )}
-
-      <Notes card={card} onAction={onAction} />
     </div>
   );
 }
@@ -879,13 +974,18 @@ function RescheduleCard({
   item,
   now,
   onAction,
-  onFindChat,
+  onOpenChat,
+  dragHandle,
 }: {
   item: ReschedulePayload["open"][number];
   now: Date;
   onAction: (itemId: string, body: Record<string, unknown>) => Promise<void>;
-  onFindChat: (groupId: string) => Promise<string | null>;
+  onOpenChat: (card: SidebarDemoCard) => Promise<{ conversationId: string | null; message: string | null }>;
+  dragHandle?: React.ReactNode;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatMsg, setChatMsg] = useState<string | null>(null);
   const sourceLabels: Record<string, string> = {
     text: "Text",
     email: "Email",
@@ -897,102 +997,191 @@ function RescheduleCard({
   const ageMin = surfaced ? Math.round((now.getTime() - surfaced.getTime()) / 60000) : 0;
   const stale = ageMin > 180 && item.callAttempts === 0;
   const time = demoTimeLabel(item);
+  const tel = telHref(item.prospectPhone);
+  const phoneDisplay = fmtPhone(item.prospectPhone);
+
+  const openChat = async () => {
+    setChatBusy(true);
+    setChatMsg(null);
+    try {
+      if (item.conversationId) {
+        missiveOpenConversation(item.conversationId);
+        return;
+      }
+      const result = await onOpenChat(item);
+      if (result.conversationId) missiveOpenConversation(result.conversationId);
+      else setChatMsg(result.message || "No SendBlue group for this prospect");
+    } finally {
+      setChatBusy(false);
+    }
+  };
+
   return (
-    <div style={S.card}>
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
-        <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{item.prospectName}</div>
-        {surfaced && (
-          <span style={{ ...S.muted, whiteSpace: "nowrap" }}>
-            surfaced {fmtTime(item.surfacedAt!, ET)}
-          </span>
-        )}
-      </div>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 4 }}>
-        {item.sources.map((s) => (
-          <Badge key={s} tone="muted">
-            {sourceLabels[s] || s}
-          </Badge>
-        ))}
-        {item.rescheduleReason && <Badge tone="muted">{item.rescheduleReason}</Badge>}
-        {stale && <Badge tone="amber">waiting {Math.floor(ageMin / 60)}h · 0 calls</Badge>}
-        {item.demoDate && (
-          <Badge tone="muted">
-            was {time.et}
-            {item.closerName ? ` · ${item.closerName}` : ""}
-          </Badge>
-        )}
-      </div>
-      {item.suggestion && item.itemId && (
+    <div style={S.row}>
+      <div
+        className="missive-demo-row"
+        onClick={() => setExpanded(!expanded)}
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          minHeight: 40,
+          maxHeight: expanded ? undefined : 44,
+          padding: "4px 4px",
+          cursor: "pointer",
+        }}
+      >
+        {dragHandle}
+        <div style={{ width: 62, flex: "0 0 62px", fontSize: 11, whiteSpace: "nowrap" }}>
+          {item.demoDate ? fmtTime(item.demoDate, ET) : surfaced ? fmtTime(item.surfacedAt!, ET) : "—"}
+        </div>
         <div
           style={{
-            marginTop: 6,
-            padding: 6,
-            borderRadius: 6,
-            background: "color-mix(in srgb, var(--missive-green-color) 16%, transparent)",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            gap: 6,
+            flex: 1,
+            minWidth: 0,
+            fontWeight: 600,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
           }}
         >
-          <span style={{ ...S.green, fontSize: 12 }}>
-            New booking found:{" "}
-            {new Intl.DateTimeFormat("en-US", {
-              timeZone: ET,
-              weekday: "short",
-              hour: "numeric",
-              minute: "2-digit",
-            }).format(new Date(item.suggestion.demoDate))}
-          </span>
-          <button
-            style={{ ...S.btn, ...S.green }}
-            onClick={() =>
-              void onAction(item.itemId!, {
-                rebooked: true,
-                rebookedFor: item.suggestion!.demoDate,
-              })
-            }
+          {item.prospectName}
+        </div>
+        <span style={{ ...S.muted, fontSize: 11 }}>{item.callAttempts}/3</span>
+        {tel && (
+          <a
+            href={tel}
+            title="Call"
+            onClick={(e) => e.stopPropagation()}
+            style={{ ...S.iconBtn, textDecoration: "none", display: "inline-flex", alignItems: "center" }}
           >
-            Mark Rebooked
-          </button>
+            📞
+          </a>
+        )}
+        <button
+          title="Open Chat"
+          style={S.iconBtn}
+          disabled={chatBusy}
+          onClick={(e) => {
+            e.stopPropagation();
+            void openChat();
+          }}
+        >
+          {chatBusy ? "…" : "💬"}
+        </button>
+        <button
+          title={expanded ? "Collapse" : "Expand"}
+          style={S.iconBtn}
+          onClick={(e) => {
+            e.stopPropagation();
+            setExpanded(!expanded);
+          }}
+        >
+          {expanded ? "▴" : "▾"}
+        </button>
+      </div>
+      {expanded && (
+        <div style={{ padding: "0 6px 8px" }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+            {item.sources.map((s) => (
+              <Badge key={s} tone="muted">
+                {sourceLabels[s] || s}
+              </Badge>
+            ))}
+            {item.rescheduleReason && <Badge tone="muted">{item.rescheduleReason}</Badge>}
+            {stale && <Badge tone="amber">waiting {Math.floor(ageMin / 60)}h · 0 calls</Badge>}
+            {item.demoDate && (
+              <Badge tone="muted">
+                was {time.et}
+                {item.closerName ? ` · ${item.closerName}` : ""}
+              </Badge>
+            )}
+            {item.closerName && <Badge tone="muted">{item.closerName}</Badge>}
+          </div>
+          {item.listingAddress && (
+            <div style={{ display: "flex", gap: 4, alignItems: "baseline", marginTop: 6 }}>
+              <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{item.listingAddress}</div>
+              <button
+                style={{ ...S.btn, minHeight: 26, padding: "0 6px" }}
+                onClick={() => missiveCopy(item.listingAddress!)}
+              >
+                Copy
+              </button>
+            </div>
+          )}
+          {item.suggestion && item.itemId && (
+            <div
+              style={{
+                marginTop: 6,
+                padding: 6,
+                borderRadius: 6,
+                background: "color-mix(in srgb, var(--missive-green-color) 16%, transparent)",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 6,
+              }}
+            >
+              <span style={{ ...S.green, fontSize: 12 }}>
+                New booking found:{" "}
+                {new Intl.DateTimeFormat("en-US", {
+                  timeZone: ET,
+                  weekday: "short",
+                  hour: "numeric",
+                  minute: "2-digit",
+                }).format(new Date(item.suggestion.demoDate))}
+              </span>
+              <button
+                style={{ ...S.btn, ...S.green }}
+                onClick={() =>
+                  void onAction(item.itemId!, {
+                    rebooked: true,
+                    rebookedFor: item.suggestion!.demoDate,
+                  })
+                }
+              >
+                Mark Rebooked
+              </button>
+            </div>
+          )}
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 6 }}>
+            {phoneDisplay && tel ? (
+              <>
+                <a
+                  href={tel}
+                  style={{ ...S.btn, textDecoration: "none", display: "inline-flex", alignItems: "center" }}
+                >
+                  Call {phoneDisplay}
+                </a>
+                <button
+                  style={S.btn}
+                  onClick={() =>
+                    missiveCopy(`+1${String(item.prospectPhone).replace(/\D/g, "").slice(-10)}`)
+                  }
+                >
+                  Copy phone
+                </button>
+              </>
+            ) : (
+              <span style={S.muted}>No phone on file</span>
+            )}
+            <button style={S.btn} disabled={chatBusy} onClick={() => void openChat()}>
+              {chatBusy ? "Opening…" : "Open Chat"}
+            </button>
+            {item.itemId && (
+              <button
+                style={{ ...S.btn, ...S.green }}
+                onClick={() => void onAction(item.itemId!, { rebooked: true })}
+              >
+                Mark Rebooked
+              </button>
+            )}
+          </div>
+          {chatMsg && <div style={{ ...S.amber, marginTop: 4, fontSize: 12 }}>{chatMsg}</div>}
+          <CallPills card={item} onAction={onAction} />
+          <Notes card={item} onAction={onAction} />
         </div>
       )}
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 6 }}>
-        {telHref(item.prospectPhone) ? (
-          <a
-            href={telHref(item.prospectPhone)!}
-            style={{ ...S.btn, textDecoration: "none", display: "inline-flex", alignItems: "center" }}
-          >
-            📞 {fmtPhone(item.prospectPhone)}
-          </a>
-        ) : (
-          <span style={S.muted}>No phone on file</span>
-        )}
-        {(item.conversationId || item.groupId) && (
-          <button
-            style={S.btn}
-            onClick={async () => {
-              if (item.conversationId) missiveNavigate(item.conversationId);
-              else if (item.groupId) {
-                const conv = await onFindChat(item.groupId);
-                if (conv) missiveNavigate(conv);
-              }
-            }}
-          >
-            💬 {item.conversationId ? "Group" : "Find chat"}
-          </button>
-        )}
-        {item.itemId && (
-          <button
-            style={{ ...S.btn, ...S.green }}
-            onClick={() => void onAction(item.itemId!, { rebooked: true })}
-          >
-            ✓ Rebooked
-          </button>
-        )}
-      </div>
-      <CallPills card={item} onAction={onAction} />
-      <Notes card={item} onAction={onAction} />
     </div>
   );
 }
@@ -1041,6 +1230,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(
     () => (localStorage.getItem("mdc_status") as StatusFilter) || "needs_call"
   );
+  const [orderTick, setOrderTick] = useState(0);
   const [addOpen, setAddOpen] = useState(false);
   const [addQuery, setAddQuery] = useState("");
   const [addResults, setAddResults] = useState<
@@ -1165,21 +1355,38 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
     [api, loadAll, onExpired]
   );
 
-  const findChat = useCallback(
-    async (groupId: string): Promise<string | null> => {
+  const openChat = useCallback(
+    async (
+      card: SidebarDemoCard
+    ): Promise<{ conversationId: string | null; message: string | null }> => {
       try {
-        const r = await api<{ found: boolean; conversationId?: string }>(
-          "/api/missive-sidebar/find-chat",
-          { method: "POST", body: JSON.stringify({ groupId }) }
-        );
+        const r = await api<{
+          found: boolean;
+          conversationId?: string;
+          reason?: string;
+        }>("/api/missive-sidebar/open-chat", {
+          method: "POST",
+          body: JSON.stringify({
+            groupId: card.groupId,
+            bookingId: card.bookingId,
+            prospectPhone: card.prospectPhone,
+            sourceKey: card.sourceKey,
+          }),
+        });
         if (r.found && r.conversationId) {
           loadAll();
-          return r.conversationId;
+          return { conversationId: r.conversationId, message: null };
         }
+        if (r.reason === "no_sendblue_group") {
+          return { conversationId: null, message: "No SendBlue group for this prospect" };
+        }
+        if (r.reason === "bridge_disabled") {
+          return { conversationId: null, message: "Missive bridge is disabled" };
+        }
+        return { conversationId: null, message: "Could not open the SendBlue chat" };
       } catch {
-        // surfaced by button state only
+        return { conversationId: null, message: "Could not open the SendBlue chat" };
       }
-      return null;
     },
     [api, loadAll]
   );
@@ -1282,6 +1489,60 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
     .filter((c) => matchesFilters(c, closerFilter, statusFilter, search))
     .sort((a, b) => (a.demoDate || "").localeCompare(b.demoDate || ""));
 
+  const readSavedOrder = (orderTab: SidebarOrderTab, ymd: string | undefined): string[] | null => {
+    void orderTick;
+    if (!ymd || typeof window === "undefined") return null;
+    try {
+      return parseSavedOrder(localStorage.getItem(orderStorageKey(orderTab, ymd)));
+    } catch {
+      return null;
+    }
+  };
+  const writeSavedOrder = (orderTab: SidebarOrderTab, ymd: string, keys: string[] | null) => {
+    try {
+      const key = orderStorageKey(orderTab, ymd);
+      if (!keys || keys.length === 0) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(keys));
+    } catch {
+      // ignore quota / private mode
+    }
+    setOrderTick((n) => n + 1);
+  };
+
+  const confirmsSaved = readSavedOrder("confirms", confirms?.day);
+  const todaySaved = readSavedOrder("today", today?.day);
+  const reschedSaved = readSavedOrder("reschedules", resched?.day);
+  const orderedNeedsCall = mergeCustomOrder(confirmsSaved, needsCall, needsCall);
+  const orderedExhausted = mergeCustomOrder(confirmsSaved, exhausted, exhausted);
+  const orderedConfirmed = mergeCustomOrder(confirmsSaved, confirmedCards, confirmedCards);
+  const orderedCancelled = mergeCustomOrder(confirmsSaved, cancelledCards, cancelledCards);
+  const orderedToday = mergeCustomOrder(todaySaved, todayCards, todayCards);
+  const orderedResched = mergeCustomOrder(reschedSaved, resched?.open ?? [], resched?.open ?? []);
+
+  const persistReorder = (
+    orderTab: SidebarOrderTab,
+    ymd: string,
+    currentKeys: string[],
+    fromKey: string,
+    toKey: string
+  ) => {
+    writeSavedOrder(orderTab, ymd, reorderKeys(currentKeys, fromKey, toKey));
+  };
+
+  const confirmsPersistKeys = (() => {
+    const displayed = [
+      ...orderedNeedsCall,
+      ...orderedExhausted,
+      ...orderedConfirmed,
+      ...orderedCancelled,
+    ].map((c) => c.sourceKey);
+    const seen = new Set(displayed);
+    for (const item of confirms?.items ?? []) {
+      if (!seen.has(item.sourceKey)) displayed.push(item.sourceKey);
+    }
+    return displayed;
+  })();
+
   return (
     <div className="missive-sidebar" style={S.page}>
       {/* ── Pinned Current Thread Match ── */}
@@ -1346,7 +1607,12 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
                 {thread.item && (
                   <button
                     style={{ ...S.btn, ...S.green }}
-                    onClick={() => void patchItem(thread.item!.id, { confirmStatus: "confirmed" })}
+                    onClick={() =>
+                      void patchItem(thread.item!.id, {
+                        confirmStatus: "confirmed",
+                        confirmSource: "sidebar",
+                      })
+                    }
                   >
                     ✅ Confirmed
                   </button>
@@ -1504,58 +1770,95 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
             </div>
           )}
 
+          {hasCustomOrder(confirmsSaved) && confirms && (
+            <button
+              style={{ ...S.btn, minHeight: 24, padding: "1px 8px", fontSize: 11, marginBottom: 4 }}
+              onClick={() => writeSavedOrder("confirms", confirms.day, null)}
+            >
+              Reset order
+            </button>
+          )}
+
           {statusFilter !== "confirmed" && (
             <>
-              {needsCall.map((c) => (
-                <DemoCard
-                  key={c.sourceKey}
-                  card={c}
-                  mode="confirms"
-                  now={now}
-                  onAction={patchItem}
-                  onFindChat={findChat}
-                />
-              ))}
-              {needsCall.length === 0 && (
-                <div style={{ ...S.muted, padding: 8 }}>Nothing needs a call 🎉</div>
-              )}
-              <Section title="Reached 3 calls, not confirmed" count={exhausted.length}>
-                {exhausted.map((c) => (
+              <SortableList
+                items={orderedNeedsCall}
+                onReorder={(from, to) =>
+                  confirms &&
+                  persistReorder("confirms", confirms.day, confirmsPersistKeys, from, to)
+                }
+                renderItem={(c, grip) => (
                   <DemoCard
-                    key={c.sourceKey}
                     card={c}
                     mode="confirms"
                     now={now}
                     onAction={patchItem}
-                    onFindChat={findChat}
+                    onOpenChat={openChat}
+                    dragHandle={grip}
                   />
-                ))}
+                )}
+              />
+              {needsCall.length === 0 && (
+                <div style={{ ...S.muted, padding: 8 }}>Nothing needs a call 🎉</div>
+              )}
+              <Section title="Reached 3 calls, not confirmed" count={exhausted.length}>
+                <SortableList
+                  items={orderedExhausted}
+                  onReorder={(from, to) =>
+                    confirms &&
+                    persistReorder("confirms", confirms.day, confirmsPersistKeys, from, to)
+                  }
+                  renderItem={(c, grip) => (
+                    <DemoCard
+                      card={c}
+                      mode="confirms"
+                      now={now}
+                      onAction={patchItem}
+                      onOpenChat={openChat}
+                      dragHandle={grip}
+                    />
+                  )}
+                />
               </Section>
             </>
           )}
           <Section title="✅ Confirmed" count={confirmedCards.length} collapsed={statusFilter !== "confirmed"}>
-            {confirmedCards.map((c) => (
-              <DemoCard
-                key={c.sourceKey}
-                card={c}
-                mode="confirms"
-                now={now}
-                onAction={patchItem}
-                onFindChat={findChat}
-              />
-            ))}
+            <SortableList
+              items={orderedConfirmed}
+              onReorder={(from, to) =>
+                confirms &&
+                persistReorder("confirms", confirms.day, confirmsPersistKeys, from, to)
+              }
+              renderItem={(c, grip) => (
+                <DemoCard
+                  card={c}
+                  mode="confirms"
+                  now={now}
+                  onAction={patchItem}
+                  onOpenChat={openChat}
+                  dragHandle={grip}
+                />
+              )}
+            />
           </Section>
           <Section title="📅 Reschedule / ❌ Canceled" count={cancelledCards.length} collapsed>
-            {cancelledCards.map((c) => (
-              <DemoCard
-                key={c.sourceKey}
-                card={c}
-                mode="confirms"
-                now={now}
-                onAction={patchItem}
-                onFindChat={findChat}
-              />
-            ))}
+            <SortableList
+              items={orderedCancelled}
+              onReorder={(from, to) =>
+                confirms &&
+                persistReorder("confirms", confirms.day, confirmsPersistKeys, from, to)
+              }
+              renderItem={(c, grip) => (
+                <DemoCard
+                  card={c}
+                  mode="confirms"
+                  now={now}
+                  onAction={patchItem}
+                  onOpenChat={openChat}
+                  dragHandle={grip}
+                />
+              )}
+            />
           </Section>
         </>
       )}
@@ -1574,17 +1877,38 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
               Calendar sync issue — showing saved list
             </div>
           )}
-          {todayCards.map((c) => (
-            <DemoCard
-              key={c.sourceKey}
-              card={c}
-              mode="today"
-              now={now}
-              onAction={patchItem}
-              onNoShow={noShowToReschedule}
-              onFindChat={findChat}
-            />
-          ))}
+          {hasCustomOrder(todaySaved) && today && (
+            <button
+              style={{ ...S.btn, minHeight: 24, padding: "1px 8px", fontSize: 11, marginBottom: 4 }}
+              onClick={() => writeSavedOrder("today", today.day, null)}
+            >
+              Reset order
+            </button>
+          )}
+          <SortableList
+            items={orderedToday}
+            onReorder={(from, to) =>
+              today &&
+              persistReorder(
+                "today",
+                today.day,
+                mergeCustomOrder(todaySaved, today.items, today.items).map((c) => c.sourceKey),
+                from,
+                to
+              )
+            }
+            renderItem={(c, grip) => (
+              <DemoCard
+                card={c}
+                mode="today"
+                now={now}
+                onAction={patchItem}
+                onNoShow={noShowToReschedule}
+                onOpenChat={openChat}
+                dragHandle={grip}
+              />
+            )}
+          />
           {todayCards.length === 0 && (
             <div style={{ ...S.muted, padding: 8 }}>No demos match.</div>
           )}
@@ -1638,15 +1962,36 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
               ))}
             </div>
           )}
-          {resched.open.map((item) => (
-            <RescheduleCard
-              key={item.sourceKey}
-              item={item}
-              now={now}
-              onAction={patchItem}
-              onFindChat={findChat}
-            />
-          ))}
+          {hasCustomOrder(reschedSaved) && resched && (
+            <button
+              style={{ ...S.btn, minHeight: 24, padding: "1px 8px", fontSize: 11, marginBottom: 4 }}
+              onClick={() => writeSavedOrder("reschedules", resched.day, null)}
+            >
+              Reset order
+            </button>
+          )}
+          <SortableList
+            items={orderedResched}
+            onReorder={(from, to) =>
+              resched &&
+              persistReorder(
+                "reschedules",
+                resched.day,
+                mergeCustomOrder(reschedSaved, resched.open, resched.open).map((c) => c.sourceKey),
+                from,
+                to
+              )
+            }
+            renderItem={(item, grip) => (
+              <RescheduleCard
+                item={item}
+                now={now}
+                onAction={patchItem}
+                onOpenChat={openChat}
+                dragHandle={grip}
+              />
+            )}
+          />
           {resched.open.length === 0 && (
             <div style={{ ...S.muted, padding: 8 }}>No open reschedules today.</div>
           )}

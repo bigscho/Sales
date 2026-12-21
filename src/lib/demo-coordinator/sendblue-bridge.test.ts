@@ -77,7 +77,7 @@ function harness(over: Partial<Pick<Harness, "enabled" | "conversationId">> = {}
       },
     },
     async threadMeta() {
-      return { fromName: "Daysi Quiles", subject: "Daysi Quiles · Mon Dec 21, 2:00 PM ET", labelIds: ["lab-today"] };
+      return { fromName: "Daysi Quiles", subject: "Daysi Quiles · Demo", labelIds: ["lab-today"] };
     },
     async post(opts) {
       h.posts.push(opts);
@@ -309,6 +309,19 @@ test("message body is HTML-escaped with media link", async () => {
   assert.equal(h.posts[0].externalId, "h-1");
   assert.equal(h.posts[0].outbound, false);
   assert.equal(h.posts[0].fromName, "Daysi Quiles");
+});
+
+test("inbound sender and subject use the lead name, never a raw phone", async () => {
+  const h = harness();
+  h.deps.threadMeta = async () => ({ fromName: null, subject: null, labelIds: [] });
+  await processSendblueForMissive(inbound(), { internal: false }, h.deps);
+  assert.equal(h.posts[0].fromName, "Prospect");
+  assert.equal(h.posts[0].conversationSubject, null);
+
+  const named = harness();
+  await processSendblueForMissive(inbound({ message_handle: "h-name" }), { internal: false }, named.deps);
+  assert.equal(named.posts[0].fromName, "Daysi Quiles");
+  assert.equal(named.posts[0].conversationSubject, "Daysi Quiles · Demo");
 });
 
 test("oversized payloads are skipped", async () => {

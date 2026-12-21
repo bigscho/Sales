@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  decideEmailFilter,
+  emailFilterEnabled,
+  isAutomatedNoise,
+  matchBookedProspect,
+  parseAiTriageResponse,
+  parseIncomingEmailPayload,
+  type BookedProspect,
+  type EmailFilterLookups,
+  type IncomingEmail,
+} from "./email-filter";
+
+const prospects: BookedProspect[] = [
+  { name: "Jane Doe", email: "jane@example.com", phone: "4258706396" },
+  { name: "John Smith", email: "john@brokerage.com", phone: "3135550199" },
+];
+
+function lookups(over: Partial<EmailFilterLookups> = {}): EmailFilterLookups {
+  return {
+    findClientByEmail: async () => null,
+    findClientByName: async () => null,
+    findBookedProspects: async () => prospects,
+    ...over,
+  };
+}
+
+function mail(over: Partial<IncomingEmail> = {}): IncomingEmail {
+  return {
+    conversationId: "conv-1",
+    messageId: "msg-1",
+    fromEmail: "jane@example.com",
+    fromName: "Jane Doe",
+    toEmails: ["colin@grsfd.co"],
+    ccEmails: [],
+    subject: "Tomorrow's call",
+    preview: "Can we still meet?",
+    body: "",
+    headers: {},
+    ...over,
+  };
+}
+
+test("filter stays dry-run unless MISSIVE_EMAIL_FILTER_ENABLED is exactly true", () => {
+  assert.equal(emailFilterEnabled({}), false);
+  assert.equal(emailFilterEnabled({ MISSIVE_EMAIL_FILTER_ENABLED: "yes" }), false);
+  assert.equal(emailFilterEnabled({ MISSIVE_EMAIL_FILTER_ENABLED: "true" }), true);
+});
+
+test("booked prospect matches on email, display name, or phone in the body", () => {
+  assert.equal(matchBookedProspect(mail(), prospects)?.name, "Jane Doe");
+  assert.equal(
+    matchBookedProspect(mail({ fromEmail: "other@mail.com", fromName: "John Smith" }), prospects)
+      ?.name,
+    "John Smith"
+  );
+  assert.equal(
+    matchBookedProspect(
+      mail({
+        fromEmail: "alt@mail.com",
+        fromName: "J Smith",
+        body: "Call me at (313) 555-0199",
+      }),
+      prospects
+    )?.name,
+    "John Smith"
+  );
+});
+
+test("existing client on admin@ is hard-excluded even if the name looks familiar", async () => {
+  const d = await decideEmailFilter(
+    mail({
+      fromEmail: "client@realty.com",
+      fromName: "Pat Client",
+      toEmails: ["admin@grassfed.tech"],
+      subject: "Campaign is live — billing question",
+    }),
+    lookups({
+      findClientByEmail: async (email) =>
+        email === "client@realty.com"
+          ? { email, name: "Pat Client", reason: "existing_client_deal_closed_won" }
+          : null,
+    })
+  );
+  assert.equal(d.action, "exclude_client");
+});
+
+test("booked prospect email routes to Mia", async () => {
+  const d = await decideEmailFilter(mail(), lookups());
+  assert.equal(d.action, "route_to_mia");
+  assert.equal(d.reason, "booked_prospect_match");
+});
+
+test("recruiting, billing, newsletters, and internal team mail are skipped", async () => {
+  assert.equal(
+    isAutomatedNoise(mail({ fromEmail: "jobs@indeed.com", fromName: "Indeed" })),
+    true
+  );
+  const stripe = await decideEmailFilter(
+    mail({ fromEmail: "invoice@stripe.com", fromName: "Stripe", subject: "Your receipt" }),
+    lookups()
+  );
+  assert.equal(stripe.action, "skip_noise");
+  const news = await decideEmailFilter(
+    mail({
+      fromEmail: "news@example.com",
+      fromName: "Weekly News",
+      headers: { "List-Unsubscribe": "<mailto:unsub@example.com>" },
+    }),
+    lookups()
+  );
+  assert.equal(news.action, "skip_noise");
+  const internal = await decideEmailFilter(
+    mail({ fromEmail: "matthew@grsfd.co", fromName: "Matthew", toEmails: ["colin@grsfd.co"] }),
+    lookups()
+  );
+  assert.equal(internal.action, "skip_noise");
+});
+
+test("AI triage fallback routes genuine demo doubt and fail-safes on errors", async () => {
+  const unknown = mail({
+    fromEmail: "agent.personal@gmail.com",
+    fromName: "Alex Agent",
+    subject: "Question about the Grassfed demo",
+    preview: "Can we move the call?",
+  });
+  const yes = await decideEmailFilter(unknown, lookups(), {
+    classifyUnknown: async () => true,
+  });
+  assert.equal(yes.action, "route_to_mia");
+  assert.equal(yes.usedAi, true);
+
+  const no = await decideEmailFilter(unknown, lookups(), {
+    classifyUnknown: async () => false,
+  });
+  assert.equal(no.action, "skip");
+
+  const boom = await decideEmailFilter(unknown, lookups(), {
+    classifyUnknown: async () => {
+      throw new Error("timeout");
+    },
+  });
+  assert.equal(boom.action, "skip");
+  assert.equal(boom.reason, "ai_failed");
+});
+
+test("client lookup failure fail-safes to exclude, never routes to Mia", async () => {
+  const d = await decideEmailFilter(
+    mail(),
+    lookups({
+      findClientByEmail: async () => {
+        throw new Error("db down");
+      },
+    })
+  );
+  assert.equal(d.action, "exclude_client");
+  assert.equal(d.reason, "client_lookup_failed");
+});
+
+test("payload parser reads Missive incoming-email webhook shape", () => {
+  const parsed = parseIncomingEmailPayload({
+    conversation: { id: "c1" },
+    latest_message: {
+      id: "m1",
+      subject: "Hello",
+      preview: "Hi",
+      from_field: { name: "Jane Doe", address: "Jane@Example.com" },
+      to_fields: [{ address: "admin@grassfed.tech" }],
+    },
+  });
+  assert.equal(parsed?.fromEmail, "jane@example.com");
+  assert.equal(parsed?.conversationId, "c1");
+  assert.deepEqual(parsed?.toEmails, ["admin@grassfed.tech"]);
+});
+
+test("AI JSON parser accepts route_to_mia booleans", () => {
+  assert.equal(parseAiTriageResponse('{"route_to_mia": true}'), true);
+  assert.equal(parseAiTriageResponse('noise {"route_to_mia": false}'), false);
+  assert.equal(parseAiTriageResponse("not json"), null);
+});

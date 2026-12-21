@@ -130,8 +130,11 @@ id, calendarEventId (unique), reason, dismissedAt
 | `SLACK_*_WEBHOOK_URL` | Unused. The app no longer posts to Slack. Safe to delete `SLACK_WEBHOOK_URL`, `SLACK_CEO_WEBHOOK_URL`, `SLACK_SETTER_WEBHOOK_URL`, `SLACK_SHOWRATE_WEBHOOK_URL`, `SLACK_CLOSER_WEBHOOK_URL`, `SLACK_DATAVERIFICATION_WEBHOOK_URL`, `SLACK_NOSHOW_WEBHOOK_URL`. |
 | `RECONNECT_LIVE` | Reconnect sequence kill-switch: unset = full dry-run (bodies logged, no sends); "true" = live |
 | `RESEND_API_KEY` | Resend HTTP API key for reconnect emails (grsfd.co verified sending domain) |
-| `ANTHROPIC_API_KEY` | UNUSED (AI recap cut 2026-09-29; set in prod, safe to delete) |
+| `ANTHROPIC_API_KEY` | UNUSED (AI recap cut 2026-09-29; set in prod, safe to delete). Optional fallback for Missive email-filter AI triage. |
 | `RECONNECT_FROM_FALLBACK` | Optional from-address when a closer has no `TeamMember.email` (default colin@grsfd.co) |
+| `MISSIVE_EMAIL_FILTER_ENABLED` | `"true"` applies Mia demo-email labels; unset/false = dry-run |
+| `MISSIVE_LABEL_MIA_DEMO_EMAIL_ID` | Shared Missive label applied when an email is routed to Mia |
+| `MISSIVE_EMAIL_FILTER_AI_API_KEY` | Optional AI key for unknown-sender triage; falls back to `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` |
 
 ---
 
@@ -143,6 +146,8 @@ id, calendarEventId (unique), reason, dismissedAt
 | `POST /api/webhooks/calendly` | Calendly invitee.created/canceled → creates booking + demo, refreshes the weekday setter score. Identity matching: calendly ID → email+date → strict name+date; same name + same phone overrides the different-emails veto (typo'd/alias emails), phone alone never matches (Sep 2026) |
 | `POST /api/webhooks/stripe` | payment_intent.succeeded → creates payment, classifies MRR/one-time + new/returning, auto-matches to demo |
 | `POST /api/webhooks/fireflies` | Transcription completed → matches to demo, marks showed |
+| `POST /api/webhooks/missive` | Missive outgoing custom-channel reply → SendBlue group |
+| `POST /api/webhooks/missive-email-filter` | Incoming closer-inbox email → exclude clients / route booked demo prospects to Mia |
 
 ### Sync Crons (scheduled polling)
 | Route | Schedule | Purpose |

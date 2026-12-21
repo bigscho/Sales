@@ -118,6 +118,8 @@ export async function postCustomChannelMessage(
   if (env.MISSIVE_ORGANIZATION_ID) message.organization = env.MISSIVE_ORGANIZATION_ID;
   if (opts.deliveredAt) message.delivered_at = opts.deliveredAt;
   if (opts.conversationId) message.conversation = opts.conversationId;
+  // Always stamp a human subject when we have one so Missive's conversation
+  // list shows the lead name instead of a phone number or group id.
   if (opts.conversationSubject) message.conversation_subject = opts.conversationSubject;
   if (opts.addSharedLabels?.length) message.add_shared_labels = opts.addSharedLabels;
 
@@ -153,6 +155,94 @@ export interface MissiveMessageSummary {
   id?: string;
   external_id?: string | null;
   references?: string[] | null;
+}
+
+export interface MissiveMessageDetail {
+  id?: string;
+  preview?: string | null;
+  body?: string | null;
+  headers?: Record<string, string> | null;
+}
+
+function normalizeHeaders(raw: unknown): Record<string, string> | null {
+  if (!raw) return null;
+  const out: Record<string, string> = {};
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== "object") continue;
+      const name = (item as { name?: unknown }).name;
+      const value = (item as { value?: unknown }).value;
+      if (typeof name === "string" && typeof value === "string") out[name] = value;
+    }
+    return out;
+  }
+  if (typeof raw === "object") {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof v === "string") out[k] = v;
+    }
+    return out;
+  }
+  return null;
+}
+
+/** Full message (headers + body). Used by the email filter; never logs PII. */
+export async function getMissiveMessage(
+  messageId: string,
+  env: EnvLike = process.env,
+  fetchImpl: FetchLike = fetch
+): Promise<MissiveMessageDetail | null> {
+  if (!env.MISSIVE_API_TOKEN) return null;
+  const res = await missiveFetch(
+    `/messages/${encodeURIComponent(messageId)}`,
+    { method: "GET" },
+    env,
+    fetchImpl
+  );
+  if (!res.ok) return null;
+  const data = (await res.json().catch(() => null)) as {
+    messages?: MissiveMessageDetail | MissiveMessageDetail[];
+  } | null;
+  const raw = data?.messages;
+  const msg = Array.isArray(raw) ? raw[0] : raw;
+  if (!msg) return null;
+  return {
+    id: msg.id,
+    preview: msg.preview ?? null,
+    body: msg.body ?? null,
+    headers: normalizeHeaders(msg.headers),
+  };
+}
+
+/** Silently rename conversations so SendBlue threads show the lead name. */
+export async function updateConversationSubjects(
+  updates: Array<{ id: string; subject: string }>,
+  env: EnvLike = process.env,
+  fetchImpl: FetchLike = fetch
+): Promise<void> {
+  for (let i = 0; i < updates.length; i += 25) {
+    const batch = updates.slice(i, i + 25);
+    const ids = batch.map((u) => encodeURIComponent(u.id)).join(",");
+    const body = {
+      conversations: batch.map((u) => ({
+        id: u.id,
+        subject: u.subject,
+        ...(env.MISSIVE_ORGANIZATION_ID ? { organization: env.MISSIVE_ORGANIZATION_ID } : {}),
+      })),
+    };
+    try {
+      await missiveFetch(
+        `/conversations/${ids}`,
+        { method: "PATCH", body: JSON.stringify(body) },
+        env,
+        fetchImpl
+      );
+    } catch (err) {
+      console.error(
+        "missive subject update failed:",
+        err instanceof Error ? err.message : "error"
+      );
+    }
+  }
 }
 
 /** Messages of one conversation (summaries include external_id + references). */

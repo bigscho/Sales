@@ -18,6 +18,7 @@ import {
   isMissingTableError,
   upsertRescheduleItem,
 } from "@/lib/demo-coordinator/coordinator-items";
+import { canApplyConfirmStatusPatch } from "@/lib/demo-coordinator/confirm-status";
 import { setConversationLabelsBatch } from "@/lib/missive";
 
 export const dynamic = "force-dynamic";
@@ -36,6 +37,7 @@ interface PatchBody {
   n?: number;
   at?: string;
   confirmStatus?: string;
+  confirmSource?: string;
   notes?: string;
   rebooked?: boolean;
   rebookedFor?: string | null;
@@ -142,6 +144,13 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
     if (body.confirmStatus !== undefined) {
       if (!CONFIRM_STATUSES.has(body.confirmStatus)) {
         return sidebarJson({ error: "bad_status" }, { status: 400 });
+      }
+      const allowed = canApplyConfirmStatusPatch({
+        nextStatus: body.confirmStatus,
+        source: body.confirmSource ?? "sidebar",
+      });
+      if (!allowed.ok) {
+        return sidebarJson({ error: allowed.error }, { status: 400 });
       }
       data.confirmStatus = body.confirmStatus;
     }

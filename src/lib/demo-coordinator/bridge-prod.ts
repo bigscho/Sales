@@ -20,28 +20,20 @@ import {
 import { canonicalSourceKey, normalizePhone10 } from "./keys";
 import { etDateString, shiftYmd } from "./et-days";
 import { upsertRescheduleItem } from "./coordinator-items";
+import {
+  formatSendblueThreadTitle,
+  pickLeadName,
+} from "./thread-title";
+import { updateConversationSubjects } from "@/lib/missive";
 
 const HOOK_BUDGET_MS = 5000;
-
-function formatEtTime(date: Date): string {
-  return (
-    new Intl.DateTimeFormat("en-US", {
-      timeZone: "America/New_York",
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-    }).format(date) + " ET"
-  );
-}
 
 async function bookingForGroup(groupId: string) {
   const group = await prisma.sendblueGroup.findUnique({
     where: { groupId },
     select: { bookingId: true, prospectPhone: true },
   });
-  if (!group) return { group: null, booking: null };
+  if (!group) return { group: null, booking: null, itemName: null as string | null };
   let booking = group.bookingId
     ? await prisma.booking.findUnique({
         where: { id: group.bookingId },
@@ -62,7 +54,18 @@ async function bookingForGroup(groupId: string) {
       });
     }
   }
-  return { group, booking };
+  let itemName: string | null = null;
+  try {
+    const item = await prisma.demoCoordinatorItem.findFirst({
+      where: { groupId },
+      orderBy: { updatedAt: "desc" },
+      select: { prospectName: true },
+    });
+    itemName = item?.prospectName ?? null;
+  } catch {
+    itemName = null;
+  }
+  return { group, booking, itemName };
 }
 
 function prodDeps(): BridgeDeps {
@@ -132,27 +135,38 @@ function prodDeps(): BridgeDeps {
           where: { groupId },
           data: { missiveConversationId: conversationId },
         });
+        try {
+          const { booking, itemName } = await bookingForGroup(groupId);
+          const subject = formatSendblueThreadTitle(
+            pickLeadName(booking?.prospectName, itemName)
+          );
+          if (subject) await updateConversationSubjects([{ id: conversationId, subject }]);
+        } catch {
+          // Title backfill is best-effort; the mapping itself already saved.
+        }
       },
     },
     async threadMeta(groupId) {
       try {
-        const { booking } = await bookingForGroup(groupId);
-        if (!booking) return { fromName: null, subject: null, labelIds: [] };
-        const subject = `${booking.prospectName} · ${formatEtTime(booking.demoDate)}`;
-        const demoEt = etDateString(booking.demoDate);
-        const todayEt = etDateString(new Date());
+        const { booking, itemName } = await bookingForGroup(groupId);
+        const leadName = pickLeadName(booking?.prospectName, itemName);
+        const subject = formatSendblueThreadTitle(leadName);
         const labelIds: string[] = [];
-        if (demoEt === todayEt && process.env.MISSIVE_LABEL_TODAYS_DEMOS_ID) {
-          labelIds.push(process.env.MISSIVE_LABEL_TODAYS_DEMOS_ID);
-        } else if (
-          demoEt === shiftYmd(todayEt, 1) &&
-          process.env.MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID
-        ) {
-          // Approximation of Next Demo Day for brand-new threads; the 10-min
-          // cron reconciles weekend gaps.
-          labelIds.push(process.env.MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID);
+        if (booking) {
+          const demoEt = etDateString(booking.demoDate);
+          const todayEt = etDateString(new Date());
+          if (demoEt === todayEt && process.env.MISSIVE_LABEL_TODAYS_DEMOS_ID) {
+            labelIds.push(process.env.MISSIVE_LABEL_TODAYS_DEMOS_ID);
+          } else if (
+            demoEt === shiftYmd(todayEt, 1) &&
+            process.env.MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID
+          ) {
+            // Approximation of Next Demo Day for brand-new threads; the 10-min
+            // cron reconciles weekend gaps.
+            labelIds.push(process.env.MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID);
+          }
         }
-        return { fromName: booking.prospectName, subject, labelIds };
+        return { fromName: leadName, subject, labelIds };
       } catch {
         return { fromName: null, subject: null, labelIds: [] };
       }

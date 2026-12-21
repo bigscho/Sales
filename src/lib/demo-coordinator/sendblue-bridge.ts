@@ -13,6 +13,10 @@ import {
   WEBHOOK_BODY_CAP,
 } from "./text";
 import type { PostMessageResult } from "@/lib/missive";
+import {
+  formatSendblueSenderName,
+  formatSendblueThreadTitle,
+} from "./thread-title";
 
 /** Echo race window: SendBlue may echo our own send before the Missive webhook
  * stored the returned handle. Same group + same contentHash within this window
@@ -172,7 +176,11 @@ export async function processSendblueForMissive(
   const conversation = await deps.db.upsertConversation(groupId);
   const meta = await deps.threadMeta(groupId);
   const fromId = fromNumber == null ? groupId : String(fromNumber);
-  const fromName = isOutbound ? "Grassfed SendBlue" : meta.fromName || fromId;
+  const fromName = isOutbound
+    ? "Grassfed SendBlue"
+    : formatSendblueSenderName(meta.fromName);
+  const conversationSubject =
+    meta.subject || formatSendblueThreadTitle(meta.fromName);
 
   let posted: PostMessageResult;
   try {
@@ -187,7 +195,7 @@ export async function processSendblueForMissive(
         ? Math.floor(new Date(body.date_sent).getTime() / 1000)
         : undefined,
       conversationId: conversation.missiveConversationId,
-      conversationSubject: meta.subject,
+      conversationSubject,
       addSharedLabels: conversation.missiveConversationId ? undefined : meta.labelIds,
     });
     if (!posted.ok) throw new Error(`missive_post_${posted.status}`);

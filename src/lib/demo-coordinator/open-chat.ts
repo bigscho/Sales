@@ -1,0 +1,103 @@
+// On-demand Open Chat resolution: map a SendBlue group to a Missive
+// conversation, discovering or creating the custom-channel thread when the
+// mapping is missing. Dependency-injected so tests stay offline.
+
+export interface OpenChatInput {
+  groupId?: string | null;
+  bookingId?: string | null;
+  prospectPhone?: string | null;
+  sourceKey?: string | null;
+}
+
+export interface OpenChatResult {
+  found: boolean;
+  conversationId?: string;
+  created?: boolean;
+  reason?:
+    | "no_sendblue_group"
+    | "bridge_disabled"
+    | "create_failed"
+    | "unavailable";
+  leadName?: string | null;
+  subject?: string | null;
+}
+
+export interface OpenChatDeps {
+  enabled(): boolean;
+  findGroup(input: OpenChatInput): Promise<{ groupId: string } | null>;
+  findMappedConversation(groupId: string): Promise<string | null>;
+  knownHandles(groupId: string): Promise<Set<string>>;
+  discover(groupId: string, handles: Set<string>): Promise<string | null>;
+  leadMeta(groupId: string): Promise<{ leadName: string | null; subject: string | null }>;
+  createConversation(opts: {
+    groupId: string;
+    leadName: string | null;
+    subject: string | null;
+  }): Promise<{ ok: boolean; conversationId: string | null }>;
+  saveMapping(groupId: string, conversationId: string): Promise<void>;
+  renameConversation?(conversationId: string, subject: string): Promise<void>;
+}
+
+export async function resolveOpenChat(
+  input: OpenChatInput,
+  deps: OpenChatDeps
+): Promise<OpenChatResult> {
+  if (!deps.enabled()) return { found: false, reason: "bridge_disabled" };
+
+  const group = await deps.findGroup(input);
+  if (!group?.groupId) return { found: false, reason: "no_sendblue_group" };
+
+  const meta = await deps.leadMeta(group.groupId);
+  const mapped = await deps.findMappedConversation(group.groupId);
+  if (mapped) {
+    if (meta.subject && deps.renameConversation) {
+      await deps.renameConversation(mapped, meta.subject).catch(() => {});
+    }
+    return {
+      found: true,
+      conversationId: mapped,
+      leadName: meta.leadName,
+      subject: meta.subject,
+    };
+  }
+
+  const handles = await deps.knownHandles(group.groupId);
+  const discovered = await deps.discover(group.groupId, handles);
+  if (discovered) {
+    await deps.saveMapping(group.groupId, discovered);
+    if (meta.subject && deps.renameConversation) {
+      await deps.renameConversation(discovered, meta.subject).catch(() => {});
+    }
+    return {
+      found: true,
+      conversationId: discovered,
+      leadName: meta.leadName,
+      subject: meta.subject,
+    };
+  }
+
+  const created = await deps.createConversation({
+    groupId: group.groupId,
+    leadName: meta.leadName,
+    subject: meta.subject,
+  });
+  if (!created.ok) return { found: false, reason: "create_failed" };
+
+  let conversationId = created.conversationId;
+  if (!conversationId) {
+    conversationId = await deps.discover(group.groupId, handles);
+  }
+  if (!conversationId) return { found: false, reason: "create_failed" };
+
+  await deps.saveMapping(group.groupId, conversationId);
+  if (meta.subject && deps.renameConversation) {
+    await deps.renameConversation(conversationId, meta.subject).catch(() => {});
+  }
+  return {
+    found: true,
+    conversationId,
+    created: true,
+    leadName: meta.leadName,
+    subject: meta.subject,
+  };
+}

@@ -110,3 +110,17 @@ html[data-missive-sidebar] body {
   color: var(--missive-text-color-a);
   border-color: var(--missive-light-border-color);
 }
+
+.missive-sidebar .missive-demo-row {
+  min-height: 36px;
+  max-height: 44px;
+}
+
+.missive-sidebar .missive-demo-row a,
+.missive-sidebar .missive-demo-row button {
+  flex: 0 0 auto;
+}
+
+.missive-sidebar .missive-drag-grip:active {
+  cursor: grabbing;
+}
