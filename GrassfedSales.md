@@ -134,6 +134,7 @@ id, calendarEventId (unique), reason, dismissedAt
 | `RECONNECT_FROM_FALLBACK` | Optional from-address when a closer has no `TeamMember.email` (default colin@grsfd.co) |
 | `MISSIVE_EMAIL_FILTER_ENABLED` | `"true"` labels matched Mia demo emails only; rejected mail is logged and left untouched. Never closes or archives Missive conversations. unset/false = dry-run |
 | `MISSIVE_LABEL_MIA_DEMO_EMAIL_ID` | Shared Missive label applied when an email is routed to Mia |
+| `MISSIVE_LABEL_MIA_INBOX_ID` | Optional parent `Demos` shared label (`da31e1b5-5e36-417d-9e83-84c33fc1b29a` in Production). Applied with any of the 4 category subtags. Unset = no-op |
 | `MISSIVE_EMAIL_FILTER_AI_API_KEY` | Optional AI key for unknown-sender triage; falls back to `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` |
 
 ---

@@ -15,6 +15,7 @@ import { canonicalSourceKey, normalizePhone10 } from "@/lib/demo-coordinator/key
 import { preferProspectDisplayName } from "@/lib/demo-coordinator/prospect-name";
 import { groupLookupPhones } from "@/lib/demo-coordinator/group-booking";
 import { setConversationLabelsBatch } from "@/lib/missive";
+import { sameDayRescheduleLabelIds } from "@/lib/demo-coordinator/missive-labels";
 
 export const dynamic = "force-dynamic";
 
@@ -162,9 +163,9 @@ export async function POST(request: NextRequest) {
       addedBy: "sidebar",
     });
 
-    // Same-Day Reschedules label now, if the thread is mapped.
-    const label = process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
-    if (label) {
+    // Same-Day Reschedules + parent Demos now, if the thread is mapped.
+    const labels = sameDayRescheduleLabelIds();
+    if (labels.length) {
       const conversationId =
         body.missiveConversationId ||
         (item.groupId
@@ -175,7 +176,7 @@ export async function POST(request: NextRequest) {
             )?.missiveConversationId
           : null);
       if (conversationId) {
-        await setConversationLabelsBatch([{ id: conversationId, addSharedLabels: [label] }]);
+        await setConversationLabelsBatch([{ id: conversationId, addSharedLabels: labels }]);
       }
     }
 

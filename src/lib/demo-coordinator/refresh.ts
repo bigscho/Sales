@@ -14,6 +14,7 @@ import {
 import { etDateString, resolveNextDemoDay } from "./et-days";
 import { listLiveDemos, demoDaysAhead } from "./live-sync";
 import { upsertConfirmItems } from "./coordinator-items";
+import { coordinatorConversationLabelUpdate } from "./missive-labels";
 
 export interface RefreshResult {
   today: string;
@@ -207,6 +208,7 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
   const todayLabel = process.env.MISSIVE_LABEL_TODAYS_DEMOS_ID;
   const tomorrowLabel = process.env.MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID;
   const sameDayLabel = process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
+  const miaInboxLabel = process.env.MISSIVE_LABEL_MIA_INBOX_ID;
   if (missiveEnabled() && (todayLabel || tomorrowLabel || sameDayLabel)) {
     await linkActiveDemoConversations(today, nextDemoDay);
     const conversations = await prisma.missiveConversation.findMany({
@@ -262,19 +264,23 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
       const updates: LabelUpdate[] = [];
       for (const conv of conversations) {
         const demoDay = demoDayByGroup.get(conv.groupId) ?? null;
-        const add: string[] = [];
-        const remove: string[] = [];
-        if (todayLabel) {
-          (demoDay === today ? add : remove).push(todayLabel);
-        }
-        if (tomorrowLabel) {
-          // Follows the NEXT DEMO DAY, not literal tomorrow — Friday labels
-          // Monday's confirms so the left rail matches the sidebar.
-          (demoDay === nextDemoDay && nextDemoDay !== today ? add : remove).push(tomorrowLabel);
-        }
-        if (sameDayLabel) {
-          (openRescheduleGroups.has(conv.groupId) ? add : remove).push(sameDayLabel);
-        }
+        // Follows the NEXT DEMO DAY, not literal tomorrow — Friday labels
+        // Monday's confirms so the left rail matches the sidebar.
+        // Parent Demos stays on through Tomorrow → Today rollover, and is
+        // removed once none of the 3 SendBlue category subtags apply.
+        // Demo Emails threads are not in this SendBlue conversation table.
+        const { add, remove } = coordinatorConversationLabelUpdate({
+          demoDay,
+          today,
+          nextDemoDay,
+          hasOpenReschedule: openRescheduleGroups.has(conv.groupId),
+          labels: {
+            today: todayLabel,
+            tomorrow: tomorrowLabel,
+            sameDay: sameDayLabel,
+            miaInbox: miaInboxLabel,
+          },
+        });
         if (add.length || remove.length) {
           updates.push({
             id: conv.missiveConversationId!,

@@ -22,6 +22,7 @@ import {
   prodEmailFilterLookups,
 } from "@/lib/demo-coordinator/email-filter-prod";
 import { setConversationLabelsBatch } from "@/lib/missive";
+import { demoEmailRouteLabelIds } from "@/lib/demo-coordinator/missive-labels";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 20;
@@ -75,11 +76,11 @@ export async function POST(request: NextRequest) {
       live,
       decision,
       email: enriched,
-      labelId: process.env.MISSIVE_LABEL_MIA_DEMO_EMAIL_ID,
+      labelIds: demoEmailRouteLabelIds(),
       mutations: {
-        async label(conversationId, labelId) {
+        async label(conversationId, labelIds) {
           const results = await setConversationLabelsBatch([
-            { id: conversationId, addSharedLabels: [labelId] },
+            { id: conversationId, addSharedLabels: labelIds },
           ]);
           return results[0]?.ok === true;
         },

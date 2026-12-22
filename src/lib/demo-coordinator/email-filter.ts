@@ -7,6 +7,7 @@
 import { normalizeEmailLower, normalizePhone10 } from "./keys";
 import { isNonDemoMeetingText } from "./live-demos";
 import { parseInternalGroups } from "@/lib/confirmations/internal-group";
+import { uniqueLabelIds } from "./missive-labels";
 
 export const CLOSER_INBOXES = [
   "colin@grsfd.co",
@@ -86,6 +87,13 @@ const NOISE_SUBJECT =
 
 const HIRING_OR_OPS_PATTERNS =
   /\b(sdrs?|sales development(?: representative)?|setter(?:s)?\s+(?:hiring|interview|application|recruit\w*)|account executive(?:s)?\s+(?:hiring|interview|application)|ae hiring|hiring|recruit(?:ing|ment)?|job applications?|new applications?|interviews?|group interviews?|docusign|exhibit\s*b|contractors?(?:\s+agreements?)?|contract negotiation|bank details?(?:\s+adjustment)?|payroll|w-?9|payouts?|stripe payout|farm mls-active scrub|paused campaigns?|weekly error digest|usage recap|new sub-account user added)\b/i;
+
+/** Unsolicited freelance / developer / agency senders. Checked only after a booked-prospect miss. */
+const COLD_PITCH_FROM =
+  /\b(freelancer|freelancers|portfolio|upwork|fiverr|contra\.com|toptal)\b/i;
+
+const COLD_PITCH_OFFER =
+  /\b((?:demo|loom)\s+videos?|engineering services|software development services|node(?:\.js)?\s*\/\s*kafka|kafka pipeline|campaign builds?)\b/i;
 
 const CALENDLY_FROM = /calendly\.com$/i;
 
@@ -233,6 +241,17 @@ export function looksLikeHiringOrOps(
     ? `${email.subject}\n${email.preview}\n${email.body}\n${email.conversationSubject || ""}`
     : `${email.subject}\n${email.preview}\n${email.conversationSubject || ""}`;
   return HIRING_OR_OPS_PATTERNS.test(haystack);
+}
+
+/**
+ * Cold freelance / developer / agency pitches. Callers must run this only
+ * after booked-prospect matching so a real demo reply is never suppressed.
+ */
+export function looksLikeColdFreelancePitch(email: IncomingEmail): boolean {
+  const from = `${email.fromEmail || ""} ${email.fromName || ""}`;
+  const haystack = `${email.subject || ""}\n${email.preview || ""}\n${email.body || ""}\n${email.conversationSubject || ""}`;
+  if (COLD_PITCH_FROM.test(from)) return true;
+  return COLD_PITCH_OFFER.test(haystack);
 }
 
 export function internalPhoneSet(env: EmailFilterEnv = process.env): Set<string> {
@@ -617,7 +636,7 @@ export function dryRunDisposition(
 }
 
 export interface EmailFilterMutations {
-  label(conversationId: string, labelId: string): Promise<boolean>;
+  label(conversationId: string, labelIds: string[]): Promise<boolean>;
 }
 
 export interface ApplyEmailFilterResult {
@@ -631,6 +650,7 @@ export async function applyEmailFilterMutations(opts: {
   decision: EmailFilterDecision;
   email: IncomingEmail;
   labelId?: string | null;
+  labelIds?: Array<string | null | undefined>;
   env?: EmailFilterEnv;
   mutations: EmailFilterMutations;
   log?: (message: string, extra?: Record<string, unknown>) => void;
@@ -651,8 +671,9 @@ export async function applyEmailFilterMutations(opts: {
 
   if (opts.decision.action === "route_to_mia" && !skipChannel) {
     let labeled = false;
-    if (opts.labelId && conversationId) {
-      labeled = await opts.mutations.label(conversationId, opts.labelId);
+    const labelIds = uniqueLabelIds([...(opts.labelIds ?? []), opts.labelId]);
+    if (labelIds.length && conversationId) {
+      labeled = await opts.mutations.label(conversationId, labelIds);
     }
     log("missive email filter labeled demo email", {
       reason: opts.decision.reason,
@@ -791,6 +812,11 @@ export async function decideEmailFilter(
     };
   }
 
+  // Unmatched freelance / developer / agency pitches never reach AI fallback.
+  if (looksLikeColdFreelancePitch(email)) {
+    return { action: "skip_noise", reason: "cold_freelance_pitch" };
+  }
+
   if (isCalendarOrCalendlySender(email)) {
     const blocked = calendarNoticeDecision(email);
     if (blocked) return blocked;
@@ -838,6 +864,7 @@ export function buildAiTriagePrompt(email: IncomingEmail): string {
     "route_to_mia=true only if this could be a real estate agent / demo prospect writing about a call, reschedule, meeting link, listing, or Grassfed demo.",
     "route_to_mia=false if this is an EXISTING PAYING Grassfed client asking about their live campaigns, billing, onboarding, support, or account.",
     "route_to_mia=false if this is SDR / setter / AE hiring, a job application, interview, contractor agreement, DocuSign, payroll, bank details, payout, or an internal operational digest.",
+    "route_to_mia=false if this is an unsolicited freelance, developer, or agency cold pitch (freelancer/portfolio senders, offering a demo video or Loom video of engineering work, Node/Kafka pipelines, campaign-build or enrichment services).",
     "If it is genuine demo doubt, bias toward route_to_mia=true.",
     `From: ${email.fromName || ""} <${email.fromEmail || ""}>`,
     `Subject: ${email.subject}`,

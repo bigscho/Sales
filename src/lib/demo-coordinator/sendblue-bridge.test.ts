@@ -371,6 +371,32 @@ test("inbound text from a Grassfed team number is not labeled with the prospect 
   assert.equal(prospect.posts[0].fromName, "Daysi Quiles");
 });
 
+test("new SendBlue threads carry parent Demos alongside a day category label", async () => {
+  const prev = process.env.MISSIVE_LABEL_MIA_INBOX_ID;
+  process.env.MISSIVE_LABEL_MIA_INBOX_ID = "lab-demos";
+  try {
+    const h = harness();
+    await processSendblueForMissive(inbound(), { internal: false }, h.deps);
+    assert.deepEqual(h.posts[0].addSharedLabels, ["lab-today", "lab-demos"]);
+  } finally {
+    if (prev === undefined) delete process.env.MISSIVE_LABEL_MIA_INBOX_ID;
+    else process.env.MISSIVE_LABEL_MIA_INBOX_ID = prev;
+  }
+});
+
+test("unset parent Demos leaves new-thread category labels unchanged", async () => {
+  const prev = process.env.MISSIVE_LABEL_MIA_INBOX_ID;
+  delete process.env.MISSIVE_LABEL_MIA_INBOX_ID;
+  try {
+    const h = harness();
+    await processSendblueForMissive(inbound({ message_handle: "h-noparent" }), { internal: false }, h.deps);
+    assert.deepEqual(h.posts[0].addSharedLabels, ["lab-today"]);
+  } finally {
+    if (prev === undefined) delete process.env.MISSIVE_LABEL_MIA_INBOX_ID;
+    else process.env.MISSIVE_LABEL_MIA_INBOX_ID = prev;
+  }
+});
+
 test("oversized payloads are skipped", async () => {
   const h = harness();
   const r = await processSendblueForMissive(
