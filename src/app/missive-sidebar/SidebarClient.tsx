@@ -28,6 +28,18 @@ import {
   type SidebarOrderTab,
 } from "@/lib/demo-coordinator/list-order";
 import { SortableList } from "./SortableList";
+import {
+  collapsedChatStatus,
+  formatConfirmStatus,
+  formatRescheduleReason,
+  OPEN_CHAT_TIMEOUT_MS,
+  openChatFailureMessage,
+  openChatReasonMessage,
+  linkedMissiveThreadCount,
+  sendblueCoverageLabel,
+  shouldApplyThreadMatch,
+  sidebarFetchSignal,
+} from "@/lib/demo-coordinator/sidebar-labels";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 declare global {
@@ -117,9 +129,15 @@ class ApiError extends Error {
 }
 
 function makeApi(jwt: string | null, onExpired: () => void) {
-  return async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  return async function api<T>(
+    path: string,
+    init?: RequestInit,
+    timeoutMs?: number
+  ): Promise<T> {
+    const signal = sidebarFetchSignal(timeoutMs, init?.signal);
     const res = await fetch(path, {
       ...init,
+      ...(signal ? { signal } : {}),
       headers: {
         ...(init?.headers || {}),
         ...(jwt ? { Authorization: `Bearer ${jwt}` } : {}),
@@ -550,6 +568,7 @@ function DemoCard({
   onNoShow,
   onOpenChat,
   dragHandle,
+  resetKey,
 }: {
   card: SidebarDemoCard;
   mode: "confirms" | "today";
@@ -558,10 +577,16 @@ function DemoCard({
   onNoShow?: (card: SidebarDemoCard) => Promise<void>;
   onOpenChat: (card: SidebarDemoCard) => Promise<{ conversationId: string | null; message: string | null }>;
   dragHandle?: React.ReactNode;
+  resetKey?: string | null;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
   const [chatMsg, setChatMsg] = useState<string | null>(null);
+  useEffect(() => {
+    setExpanded(false);
+    setChatMsg(null);
+    setChatBusy(false);
+  }, [resetKey]);
   const time = demoTimeLabel(card);
   const phoneDisplay = fmtPhone(card.prospectPhone);
   const tel = telHref(card.prospectPhone);
@@ -592,7 +617,14 @@ function DemoCard({
       }
       const result = await onOpenChat(card);
       if (result.conversationId) missiveOpenConversation(result.conversationId);
-      else setChatMsg(result.message || "No SendBlue group for this prospect");
+      else {
+        const message = result.message || openChatReasonMessage("no_sendblue_group");
+        setChatMsg(message);
+        setExpanded(true);
+      }
+    } catch (err) {
+      setChatMsg(openChatFailureMessage(err));
+      setExpanded(true);
     } finally {
       setChatBusy(false);
     }
@@ -624,43 +656,41 @@ function DemoCard({
         onClick={() => setExpanded(!expanded)}
         style={{
           display: "flex",
-          alignItems: "center",
+          alignItems: "flex-start",
           gap: 6,
           minHeight: 40,
-          maxHeight: expanded ? undefined : 44,
-          padding: "4px 4px",
+          padding: "6px 4px",
           cursor: "pointer",
         }}
       >
         {dragHandle}
-        <div style={{ width: 62, flex: "0 0 62px", fontSize: 11, whiteSpace: "nowrap" }}>
-          {card.demoDate ? fmtTime(card.demoDate, ET) : "—"}
-        </div>
-        <div
-          style={{
-            flex: 1,
-            minWidth: 0,
-            fontWeight: 600,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-          }}
-          title={card.prospectName}
-        >
-          {card.unread && (
-            <span
-              title="New inbound text"
-              style={{
-                display: "inline-block",
-                width: 7,
-                height: 7,
-                borderRadius: 4,
-                background: "var(--missive-blue-color)",
-                marginRight: 4,
-              }}
-            />
-          )}
-          {card.prospectName}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div
+            style={{
+              fontWeight: 600,
+              overflowWrap: "anywhere",
+            }}
+            title={card.prospectName}
+          >
+            {card.unread && (
+              <span
+                title="New inbound text"
+                style={{
+                  display: "inline-block",
+                  width: 7,
+                  height: 7,
+                  borderRadius: 4,
+                  background: "var(--missive-blue-color)",
+                  marginRight: 4,
+                }}
+              />
+            )}
+            {card.prospectName}
+          </div>
+          <div style={{ ...S.muted, fontSize: 11, marginTop: 2 }}>
+            {card.demoDate ? fmtTime(card.demoDate, ET) : "—"}
+            {card.closerName ? ` · ${card.closerName}` : card.calendarLabel ? ` · ${card.calendarLabel}` : ""}
+          </div>
         </div>
         <span
           title={`${card.callAttempts} of 3 calls`}
@@ -710,6 +740,11 @@ function DemoCard({
           {expanded ? "▴" : "▾"}
         </button>
       </div>
+      {collapsedChatStatus({ busy: chatBusy, message: chatMsg }) && (
+        <div style={{ ...S.amber, padding: "0 6px 6px", fontSize: 12 }}>
+          {collapsedChatStatus({ busy: chatBusy, message: chatMsg })}
+        </div>
+      )}
 
       {expanded && (
         <div style={{ padding: "0 6px 8px" }}>
@@ -723,7 +758,12 @@ function DemoCard({
             {urgency && <Badge tone={urgency.tone}>{urgency.label}</Badge>}
             {confirmed && <Badge tone="green">Confirmed</Badge>}
             {card.confirmStatus === "reschedule_requested" && <Badge tone="amber">Resched req.</Badge>}
-            {card.confirmStatus === "cancelled" && <Badge tone="red">Canceled</Badge>}
+            {card.confirmStatus === "cancelled" && <Badge tone="red">{formatConfirmStatus("cancelled")}</Badge>}
+            {card.confirmStatus !== "confirmed" &&
+              card.confirmStatus !== "cancelled" &&
+              card.confirmStatus !== "pending" && (
+                <Badge tone="muted">{formatConfirmStatus(card.confirmStatus)}</Badge>
+              )}
             {hint && <Badge tone="muted">{hint}</Badge>}
             {card.optedOut && <Badge tone="amber">SMS opted out · call only</Badge>}
             {(card.dbMismatch || card.statusMismatch) && (
@@ -810,8 +850,6 @@ function DemoCard({
               </button>
             )}
           </div>
-          {chatMsg && <div style={{ ...S.amber, marginTop: 4, fontSize: 12 }}>{chatMsg}</div>}
-
           <CallPills card={card} onAction={onAction} />
           <Notes card={card} onAction={onAction} />
         </div>
@@ -976,16 +1014,23 @@ function RescheduleCard({
   onAction,
   onOpenChat,
   dragHandle,
+  resetKey,
 }: {
   item: ReschedulePayload["open"][number];
   now: Date;
   onAction: (itemId: string, body: Record<string, unknown>) => Promise<void>;
   onOpenChat: (card: SidebarDemoCard) => Promise<{ conversationId: string | null; message: string | null }>;
   dragHandle?: React.ReactNode;
+  resetKey?: string | null;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
   const [chatMsg, setChatMsg] = useState<string | null>(null);
+  useEffect(() => {
+    setExpanded(false);
+    setChatMsg(null);
+    setChatBusy(false);
+  }, [resetKey]);
   const sourceLabels: Record<string, string> = {
     text: "Text",
     email: "Email",
@@ -1010,7 +1055,14 @@ function RescheduleCard({
       }
       const result = await onOpenChat(item);
       if (result.conversationId) missiveOpenConversation(result.conversationId);
-      else setChatMsg(result.message || "No SendBlue group for this prospect");
+      else {
+        const message = result.message || openChatReasonMessage("no_sendblue_group");
+        setChatMsg(message);
+        setExpanded(true);
+      }
+    } catch (err) {
+      setChatMsg(openChatFailureMessage(err));
+      setExpanded(true);
     } finally {
       setChatBusy(false);
     }
@@ -1023,29 +1075,20 @@ function RescheduleCard({
         onClick={() => setExpanded(!expanded)}
         style={{
           display: "flex",
-          alignItems: "center",
+          alignItems: "flex-start",
           gap: 6,
           minHeight: 40,
-          maxHeight: expanded ? undefined : 44,
-          padding: "4px 4px",
+          padding: "6px 4px",
           cursor: "pointer",
         }}
       >
         {dragHandle}
-        <div style={{ width: 62, flex: "0 0 62px", fontSize: 11, whiteSpace: "nowrap" }}>
-          {item.demoDate ? fmtTime(item.demoDate, ET) : surfaced ? fmtTime(item.surfacedAt!, ET) : "—"}
-        </div>
-        <div
-          style={{
-            flex: 1,
-            minWidth: 0,
-            fontWeight: 600,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-          }}
-        >
-          {item.prospectName}
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontWeight: 600, overflowWrap: "anywhere" }}>{item.prospectName}</div>
+          <div style={{ ...S.muted, fontSize: 11, marginTop: 2 }}>
+            {item.demoDate ? fmtTime(item.demoDate, ET) : surfaced ? fmtTime(item.surfacedAt!, ET) : "—"}
+            {item.closerName ? ` · ${item.closerName}` : ""}
+          </div>
         </div>
         <span style={{ ...S.muted, fontSize: 11 }}>{item.callAttempts}/3</span>
         {tel && (
@@ -1080,6 +1123,11 @@ function RescheduleCard({
           {expanded ? "▴" : "▾"}
         </button>
       </div>
+      {collapsedChatStatus({ busy: chatBusy, message: chatMsg }) && (
+        <div style={{ ...S.amber, padding: "0 6px 6px", fontSize: 12 }}>
+          {collapsedChatStatus({ busy: chatBusy, message: chatMsg })}
+        </div>
+      )}
       {expanded && (
         <div style={{ padding: "0 6px 8px" }}>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
@@ -1088,7 +1136,9 @@ function RescheduleCard({
                 {sourceLabels[s] || s}
               </Badge>
             ))}
-            {item.rescheduleReason && <Badge tone="muted">{item.rescheduleReason}</Badge>}
+            {item.rescheduleReason && (
+              <Badge tone="muted">{formatRescheduleReason(item.rescheduleReason)}</Badge>
+            )}
             {stale && <Badge tone="amber">waiting {Math.floor(ageMin / 60)}h · 0 calls</Badge>}
             {item.demoDate && (
               <Badge tone="muted">
@@ -1177,7 +1227,6 @@ function RescheduleCard({
               </button>
             )}
           </div>
-          {chatMsg && <div style={{ ...S.amber, marginTop: 4, fontSize: 12 }}>{chatMsg}</div>}
           <CallPills card={item} onAction={onAction} />
           <Notes card={item} onAction={onAction} />
         </div>
@@ -1223,6 +1272,10 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [thread, setThread] = useState<ThreadMatch | null>(null);
+  const [threadLoading, setThreadLoading] = useState(false);
+  const [threadDismissed, setThreadDismissed] = useState(false);
+  const [conversationKey, setConversationKey] = useState<string | null>(null);
+  const threadRequestId = useRef(0);
   const [search, setSearch] = useState("");
   const [closerFilter, setCloserFilter] = useState<CloserFilter>(
     () => (localStorage.getItem("mdc_closer") as CloserFilter) || "All"
@@ -1311,9 +1364,16 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
     const M = missive();
     if (!M?.on) return;
     const handler = async (ids: string[]) => {
+      const requestId = ++threadRequestId.current;
+      setConversationKey(Array.isArray(ids) && ids.length === 1 ? ids[0] : null);
+      setThreadDismissed(false);
+      setThreadLoading(true);
       try {
         if (!Array.isArray(ids) || ids.length !== 1) {
-          setThread(null);
+          if (shouldApplyThreadMatch(requestId, threadRequestId.current)) {
+            setThread(null);
+            setThreadLoading(false);
+          }
           return;
         }
         const conversations = await M.fetchConversations(ids);
@@ -1331,10 +1391,14 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
         if (emails.length) params.set("emails", emails.join(","));
         if (phones.length) params.set("phones", phones.join(","));
         const match = await api<ThreadMatch>(`/api/missive-sidebar/thread-match?${params}`);
+        if (!shouldApplyThreadMatch(requestId, threadRequestId.current)) return;
         setThread({ ...match, conversationId: ids[0], emails, phones });
+        setThreadLoading(false);
         void conv;
       } catch {
+        if (!shouldApplyThreadMatch(requestId, threadRequestId.current)) return;
         setThread(null);
+        setThreadLoading(false);
       }
     };
     M.on("change:conversations", handler, { retroactive: true });
@@ -1372,20 +1436,14 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
             prospectPhone: card.prospectPhone,
             sourceKey: card.sourceKey,
           }),
-        });
+        }, OPEN_CHAT_TIMEOUT_MS);
         if (r.found && r.conversationId) {
           loadAll();
           return { conversationId: r.conversationId, message: null };
         }
-        if (r.reason === "no_sendblue_group") {
-          return { conversationId: null, message: "No SendBlue group for this prospect" };
-        }
-        if (r.reason === "bridge_disabled") {
-          return { conversationId: null, message: "Missive bridge is disabled" };
-        }
-        return { conversationId: null, message: "Could not open the SendBlue chat" };
-      } catch {
-        return { conversationId: null, message: "Could not open the SendBlue chat" };
+        return { conversationId: null, message: openChatReasonMessage(r.reason) };
+      } catch (err) {
+        return { conversationId: null, message: openChatFailureMessage(err) };
       }
     },
     [api, loadAll]
@@ -1546,9 +1604,19 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
   return (
     <div className="missive-sidebar" style={S.page}>
       {/* ── Pinned Current Thread Match ── */}
-      {thread && (
+      {(threadLoading || (thread && !threadDismissed)) && (
         <div style={{ ...S.card, borderColor: "var(--missive-blue-color)" }}>
-          {thread.matched && thread.prospect ? (
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button
+              title="Dismiss"
+              style={{ ...S.iconBtn, minHeight: 24, minWidth: 24, lineHeight: "22px" }}
+              onClick={() => setThreadDismissed(true)}
+            >
+              ×
+            </button>
+          </div>
+          {threadLoading && <div style={S.muted}>Matching this thread…</div>}
+          {!threadLoading && thread?.matched && thread.prospect ? (
             <>
               <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
                 <b style={{ overflowWrap: "anywhere" }}>{thread.prospect.name}</b>
@@ -1561,7 +1629,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
                 {thread.item && (
                   <>
                     <Badge tone={thread.item.confirmStatus === "confirmed" ? "green" : "muted"}>
-                      {thread.item.confirmStatus}
+                      {formatConfirmStatus(thread.item.confirmStatus)}
                     </Badge>
                     <Badge tone="muted">{thread.item.callAttempts}/3 calls</Badge>
                   </>
@@ -1622,14 +1690,14 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
                 </button>
               </div>
             </>
-          ) : (
+          ) : !threadLoading ? (
             <>
               <div style={S.muted}>No upcoming demo found for this thread</div>
               <button style={{ ...S.btn, marginTop: 6 }} onClick={() => void addFromThread()}>
                 + Add to Reschedules manually
               </button>
             </>
-          )}
+          ) : null}
         </div>
       )}
 
@@ -1713,7 +1781,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
               marginBottom: 4,
             }}
           />
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 4 }}>
             {(["All", "Colin", "Matthew", "Shared"] as CloserFilter[]).map((c) => (
               <button
                 key={c}
@@ -1725,15 +1793,16 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
                 }}
                 onClick={() => setCloserFilter(c)}
               >
-                {c}
+                {c === "All" ? "All closers" : c}
               </button>
             ))}
-            <span style={{ width: 6 }} />
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
             {(
               [
                 ["needs_call", "Needs call"],
                 ["confirmed", "Confirmed"],
-                ["all", "All"],
+                ["all", "All statuses"],
               ] as [StatusFilter, string][]
             ).map(([key, label]) => (
               <button
@@ -1760,6 +1829,12 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
               >
                 Clear
               </button>
+            )}
+          </div>
+          <div style={{ ...S.muted, fontSize: 11, marginBottom: 6 }}>
+            {sendblueCoverageLabel(
+              linkedMissiveThreadCount(confirms.items ?? []),
+              confirms.items.length
             )}
           </div>
 
@@ -1795,6 +1870,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
                     onAction={patchItem}
                     onOpenChat={openChat}
                     dragHandle={grip}
+                    resetKey={conversationKey}
                   />
                 )}
               />
@@ -1816,6 +1892,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
                       onAction={patchItem}
                       onOpenChat={openChat}
                       dragHandle={grip}
+                      resetKey={conversationKey}
                     />
                   )}
                 />
@@ -1837,6 +1914,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
                   onAction={patchItem}
                   onOpenChat={openChat}
                   dragHandle={grip}
+                  resetKey={conversationKey}
                 />
               )}
             />
@@ -1856,6 +1934,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
                   onAction={patchItem}
                   onOpenChat={openChat}
                   dragHandle={grip}
+                  resetKey={conversationKey}
                 />
               )}
             />
@@ -1906,6 +1985,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
                 onNoShow={noShowToReschedule}
                 onOpenChat={openChat}
                 dragHandle={grip}
+                resetKey={conversationKey}
               />
             )}
           />
@@ -1989,6 +2069,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
                 onAction={patchItem}
                 onOpenChat={openChat}
                 dragHandle={grip}
+                resetKey={conversationKey}
               />
             )}
           />

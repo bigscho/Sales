@@ -26,7 +26,9 @@ export async function POST(request: NextRequest) {
   try {
     const result = await openChatForSidebar({ groupId });
     if (!result.found) {
-      return sidebarJson({ found: false, reason: result.reason || "unavailable" });
+      const reason = result.reason || "unavailable";
+      console.error("find-chat unresolved:", { reason, groupId });
+      return sidebarJson({ found: false, reason });
     }
     return sidebarJson({ found: true, conversationId: result.conversationId });
   } catch (err) {

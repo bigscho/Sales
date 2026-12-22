@@ -4,13 +4,17 @@ import { canonicalSourceKey } from "./keys";
 import {
   closerLabelFor,
   dedupeGcalAcrossCalendars,
+  displayProspectName,
+  dropMovedStoredRows,
   flagSameDayDuplicates,
   groupFor,
   isNonDemoMeetingText,
   keepCalendlyEvent,
+  keepDbOnlyDemo,
   keepGcalEvent,
   matchBooking,
   mergeCalendlyAndGcal,
+  mergeSameDayDuplicateRows,
   type BookingRowLite,
   type CalendlySourceItem,
   type GcalSourceItem,
@@ -103,6 +107,30 @@ test("non-Calendly GCal event without demo markers needs a gcal_sync booking mat
   });
   assert.equal(keepGcalEvent(ev, new Set()), false);
   assert.equal(keepGcalEvent(ev, new Set(["gev-x"])), true);
+});
+
+test("Your DealMachine Strategy Call - Talk to Sales is excluded", () => {
+  const ev = gcal({
+    eventId: "gev-dealmachine",
+    summary: "Your DealMachine Strategy Call - Talk to Sales",
+    description: "",
+    isCalendly: false,
+    externalAttendeeEmails: ["matt@dealmachine.com"],
+    prospectName: "Your DealMachine Strategy Call - Talk to Sales",
+    prospectEmail: "matt@dealmachine.com",
+    prospectPhone: null,
+  });
+  assert.equal(isNonDemoMeetingText(ev.summary), true);
+  assert.equal(keepGcalEvent(ev, new Set()), false);
+  assert.equal(keepGcalEvent(ev, new Set(["gev-dealmachine"])), false);
+  assert.equal(
+    keepDbOnlyDemo({
+      prospectName: "Your DealMachine Strategy Call - Talk to Sales",
+      prospectPhone: null,
+      prospectEmail: "matt@dealmachine.com",
+    }),
+    false
+  );
 });
 
 test("Grassfed SDR Training kickoff is not a demo even with an external attendee", () => {
@@ -358,6 +386,105 @@ test("shared calendars show Unassigned labels unless a closer is stored", () => 
 });
 
 // === Duplicates ===
+
+test("same-day duplicate rows merge within 5 minutes and keep the richer row", () => {
+  const calendly = {
+    sourceKey: "calendly:456e1d42",
+    bookingId: null,
+    demoDate: "2026-12-21T19:30:00.000Z",
+    prospectName: "Steve Likas",
+    prospectEmail: "steve@example.com",
+    prospectPhone: "3135550100",
+    groupId: null,
+    sources: ["calendly"],
+  };
+  const booking = {
+    sourceKey: "booking:cmxrrvxf3",
+    bookingId: "cmxrrvxf3",
+    demoDate: "2026-12-21T19:32:00.000Z",
+    prospectName: "Steve Likas",
+    prospectEmail: "steve@example.com",
+    prospectPhone: "+13135550100",
+    groupId: "grp-steve",
+    sources: ["db"],
+  };
+  const merged = mergeSameDayDuplicateRows([calendly, booking]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].sourceKey, "booking:cmxrrvxf3");
+});
+
+test("moved-day stale saved rows are dropped (Steve Likas case)", () => {
+  const stored = [
+    {
+      sourceKey: "booking:cmxrrvxf3",
+      bookingId: "cmxrrvxf3",
+      demoDate: "2026-12-21T19:30:00.000Z",
+      prospectName: "Steve Likas",
+      prospectEmail: "steve@example.com",
+      prospectPhone: "3135550100",
+      groupId: "grp-steve",
+    },
+    {
+      sourceKey: "calendly:456e1d42",
+      bookingId: null,
+      demoDate: "2026-12-21T19:30:00.000Z",
+      prospectName: "Steve Likas",
+      prospectEmail: "steve@example.com",
+      prospectPhone: null,
+      groupId: null,
+    },
+  ];
+  const kept = dropMovedStoredRows(stored, {
+    listDateEt: "2026-12-21",
+    bookingDayById: new Map([["cmxrrvxf3", "2026-12-22"]]),
+    movedIdentities: [
+      { email: "steve@example.com", phone: "3135550100", groupId: null, demoDateEt: "2026-12-22" },
+    ],
+  });
+  assert.deepEqual(kept, []);
+});
+
+test("past bookings never drop today's saved card", () => {
+  const stored = [
+    {
+      sourceKey: "booking:today-1",
+      bookingId: "today-1",
+      demoDate: "2026-12-22T19:30:00.000Z",
+      prospectName: "Debra Carpluk",
+      prospectEmail: "debra@example.com",
+      prospectPhone: "3135550199",
+      groupId: null,
+    },
+  ];
+  const kept = dropMovedStoredRows(stored, {
+    listDateEt: "2026-12-22",
+    bookingDayById: new Map([["today-1", "2026-12-22"]]),
+    movedIdentities: [
+      { email: "debra@example.com", phone: "3135550199", groupId: null, demoDateEt: "2026-12-15" },
+    ],
+  });
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].sourceKey, "booking:today-1");
+});
+
+test("Calendly Q&A words in the description do not hide a real demo", () => {
+  const ev = gcal({
+    eventId: "gev-qa",
+    summary: "Daysi Quiles and Colin Schofield",
+    description: "Event Name\nGrassfed Demo\nPlease sync the listing content before our sales call.",
+    isCalendly: true,
+    externalAttendeeEmails: ["daysi@example.com"],
+  });
+  assert.equal(keepGcalEvent(ev, new Set()), true);
+});
+
+test("allison.whittaker humanizes to Allison Whittaker", () => {
+  assert.equal(displayProspectName("allison.whittaker", null, "allison.whittaker@outlook.com"), "Allison Whittaker");
+  assert.equal(
+    displayProspectName("allison.whittaker", "Allison Whittaker", "allison.whittaker@outlook.com"),
+    "Allison Whittaker"
+  );
+});
 
 test("same-day duplicate flags by email or phone", () => {
   const a = { prospectEmail: "x@y.com", prospectPhone: null };

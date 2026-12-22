@@ -12,6 +12,8 @@ import {
   upsertRescheduleItem,
 } from "@/lib/demo-coordinator/coordinator-items";
 import { canonicalSourceKey, normalizePhone10 } from "@/lib/demo-coordinator/keys";
+import { preferProspectDisplayName } from "@/lib/demo-coordinator/prospect-name";
+import { groupLookupPhones } from "@/lib/demo-coordinator/group-booking";
 import { setConversationLabelsBatch } from "@/lib/missive";
 
 export const dynamic = "force-dynamic";
@@ -103,7 +105,7 @@ export async function POST(request: NextRequest) {
         groupId = conv.groupId;
         const group = await prisma.sendblueGroup.findUnique({
           where: { groupId: conv.groupId },
-          select: { bookingId: true, prospectPhone: true },
+          select: { bookingId: true, prospectPhone: true, participants: true },
         });
         if (group?.bookingId) {
           booking = await prisma.booking.findUnique({
@@ -111,8 +113,11 @@ export async function POST(request: NextRequest) {
             select: bookingSelect,
           });
         }
-        if (!booking && group?.prospectPhone) {
-          booking = await bookingByIdentity(null, group.prospectPhone);
+        if (!booking && group) {
+          for (const ten of groupLookupPhones(group)) {
+            booking = await bookingByIdentity(null, ten);
+            if (booking) break;
+          }
         }
       }
     }
@@ -126,7 +131,11 @@ export async function POST(request: NextRequest) {
       groupId = await lookupGroup(booking.id, booking.prospectPhone);
     }
 
-    const prospectName = booking?.prospectName || body.name?.trim() || body.email || "Unknown";
+    const prospectName = preferProspectDisplayName(
+      booking?.prospectName,
+      body.name?.trim(),
+      body.email
+    );
     const source = body.source && ["text", "email", "manual"].includes(body.source)
       ? body.source
       : "manual";

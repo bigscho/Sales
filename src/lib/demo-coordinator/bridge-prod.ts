@@ -17,7 +17,7 @@ import {
   type BridgeResult,
   type SendbluePayloadLike,
 } from "./sendblue-bridge";
-import { canonicalSourceKey, normalizePhone10 } from "./keys";
+import { canonicalSourceKey } from "./keys";
 import { etDateString, shiftYmd } from "./et-days";
 import { upsertRescheduleItem } from "./coordinator-items";
 import {
@@ -25,47 +25,74 @@ import {
   pickLeadName,
 } from "./thread-title";
 import { updateConversationSubjects } from "@/lib/missive";
+import { groupLookupPhones, resolveTextThreadProspectName } from "./group-booking";
+import { preferProspectDisplayName } from "./prospect-name";
+import { prospectPhonesFromGroup } from "./team-phones";
 
 const HOOK_BUDGET_MS = 5000;
+
+const bookingSelect = {
+  id: true,
+  prospectName: true,
+  prospectEmail: true,
+  prospectPhone: true,
+  demoDate: true,
+  demo: { select: { closer: { select: { name: true } } } },
+} as const;
 
 async function bookingForGroup(groupId: string) {
   const group = await prisma.sendblueGroup.findUnique({
     where: { groupId },
-    select: { bookingId: true, prospectPhone: true },
+    select: { bookingId: true, prospectPhone: true, participants: true },
   });
-  if (!group) return { group: null, booking: null, itemName: null as string | null };
+  if (!group) {
+    return {
+      group: null,
+      booking: null,
+      itemName: null as string | null,
+      prospectPhone: null as string | null,
+      closerName: null as string | null,
+    };
+  }
   let booking = group.bookingId
     ? await prisma.booking.findUnique({
         where: { id: group.bookingId },
-        select: { id: true, prospectName: true, prospectEmail: true, prospectPhone: true, demoDate: true },
+        select: bookingSelect,
       })
     : null;
-  if (!booking) {
-    const ten = normalizePhone10(group.prospectPhone);
-    if (ten) {
-      booking = await prisma.booking.findFirst({
-        where: {
-          supersededAt: null,
-          prospectPhone: { contains: ten },
-          demoDate: { gte: new Date(Date.now() - 14 * 24 * 60 * 60 * 1000) },
-        },
-        orderBy: { demoDate: "desc" },
-        select: { id: true, prospectName: true, prospectEmail: true, prospectPhone: true, demoDate: true },
-      });
-    }
+  const phones = groupLookupPhones(group);
+  if (!booking && phones.length > 0) {
+    booking = await prisma.booking.findFirst({
+      where: {
+        supersededAt: null,
+        OR: phones.map((ten) => ({ prospectPhone: { contains: ten } })),
+        demoDate: { gte: new Date(Date.now() - 14 * 24 * 60 * 60 * 1000) },
+      },
+      orderBy: { demoDate: "desc" },
+      select: bookingSelect,
+    });
   }
   let itemName: string | null = null;
+  let itemCloser: string | null = null;
   try {
     const item = await prisma.demoCoordinatorItem.findFirst({
       where: { groupId },
       orderBy: { updatedAt: "desc" },
-      select: { prospectName: true },
+      select: { prospectName: true, closerName: true },
     });
     itemName = item?.prospectName ?? null;
+    itemCloser = item?.closerName ?? null;
   } catch {
     itemName = null;
   }
-  return { group, booking, itemName };
+  const prospectPhone = booking?.prospectPhone || phones[0] || null;
+  return {
+    group,
+    booking,
+    itemName,
+    prospectPhone,
+    closerName: booking?.demo?.closer?.name ?? itemCloser,
+  };
 }
 
 function prodDeps(): BridgeDeps {
@@ -73,11 +100,8 @@ function prodDeps(): BridgeDeps {
     enabled: () => missiveEnabled(),
     now: () => new Date(),
     async isDemoLinked(groupId) {
-      const group = await prisma.sendblueGroup.findUnique({
-        where: { groupId },
-        select: { bookingId: true },
-      });
-      if (group?.bookingId) return true;
+      const { booking } = await bookingForGroup(groupId);
+      if (booking) return true;
       const item = await prisma.demoCoordinatorItem.findFirst({
         where: { groupId },
         select: { id: true },
@@ -148,9 +172,14 @@ function prodDeps(): BridgeDeps {
           data: { missiveConversationId: conversationId },
         });
         try {
-          const { booking, itemName } = await bookingForGroup(groupId);
+          const { booking, itemName, closerName } = await bookingForGroup(groupId);
           const subject = formatSendblueThreadTitle(
-            pickLeadName(booking?.prospectName, itemName)
+            pickLeadName(
+              preferProspectDisplayName(booking?.prospectName, itemName),
+              booking?.prospectName,
+              itemName
+            ),
+            { demoDate: booking?.demoDate, closerName }
           );
           if (subject) await updateConversationSubjects([{ id: conversationId, subject }]);
         } catch {
@@ -160,9 +189,16 @@ function prodDeps(): BridgeDeps {
     },
     async threadMeta(groupId) {
       try {
-        const { booking, itemName } = await bookingForGroup(groupId);
-        const leadName = pickLeadName(booking?.prospectName, itemName);
-        const subject = formatSendblueThreadTitle(leadName);
+        const { booking, itemName, prospectPhone, closerName } = await bookingForGroup(groupId);
+        const leadName = pickLeadName(
+          preferProspectDisplayName(booking?.prospectName, itemName),
+          booking?.prospectName,
+          itemName
+        );
+        const subject = formatSendblueThreadTitle(leadName, {
+          demoDate: booking?.demoDate,
+          closerName,
+        });
         const labelIds: string[] = [];
         if (booking) {
           const demoEt = etDateString(booking.demoDate);
@@ -178,23 +214,29 @@ function prodDeps(): BridgeDeps {
             labelIds.push(process.env.MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID);
           }
         }
-        return { fromName: leadName, subject, labelIds };
+        return { fromName: leadName, prospectPhone, closerName, subject, labelIds };
       } catch {
-        return { fromName: null, subject: null, labelIds: [] };
+        return { fromName: null, prospectPhone: null, closerName: null, subject: null, labelIds: [] };
       }
     },
     post: (opts) => postCustomChannelMessage(opts),
     async onRescheduleIntent(intent, groupId, conversationId) {
-      const { booking } = await bookingForGroup(groupId);
+      const { booking, itemName, prospectPhone, group } = await bookingForGroup(groupId);
+      const fallbackPhone = prospectPhone || prospectPhonesFromGroup(group || {})[0] || null;
       await upsertRescheduleItem({
         sourceKey: canonicalSourceKey(
           booking ? { bookingId: booking.id } : { sendblueGroupId: groupId }
         ),
         bookingId: booking?.id ?? null,
         demoDate: booking?.demoDate ?? null,
-        prospectName: booking?.prospectName ?? "Unknown (text thread)",
+        prospectName: resolveTextThreadProspectName({
+          bookingName: booking?.prospectName,
+          itemName,
+          prospectPhone: booking?.prospectPhone ?? fallbackPhone,
+          fallbackPhone,
+        }),
         prospectEmail: booking?.prospectEmail ?? null,
-        prospectPhone: booking?.prospectPhone ?? null,
+        prospectPhone: booking?.prospectPhone ?? fallbackPhone,
         groupId,
         rescheduleReason: "keyword",
         source: "text",
@@ -233,3 +275,5 @@ export async function runSendblueBridgeHook(
     return { action: "hook_error" };
   }
 }
+
+export { bookingForGroup };

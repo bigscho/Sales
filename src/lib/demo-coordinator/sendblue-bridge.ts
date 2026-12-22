@@ -14,7 +14,7 @@ import {
 } from "./text";
 import type { PostMessageResult } from "@/lib/missive";
 import {
-  formatSendblueSenderName,
+  formatInboundSenderName,
   formatSendblueThreadTitle,
 } from "./thread-title";
 
@@ -71,6 +71,8 @@ export interface BridgeDeps {
   /** Prospect display name + subject + day labels for a (possibly new) thread. */
   threadMeta(groupId: string): Promise<{
     fromName: string | null;
+    prospectPhone?: string | null;
+    closerName?: string | null;
     subject: string | null;
     labelIds: string[];
   }>;
@@ -184,7 +186,11 @@ export async function processSendblueForMissive(
   const fromId = fromNumber == null ? groupId : String(fromNumber);
   const fromName = isOutbound
     ? "Grassfed SendBlue"
-    : formatSendblueSenderName(meta.fromName);
+    : formatInboundSenderName(fromId, {
+        prospectName: meta.fromName,
+        prospectPhone: meta.prospectPhone,
+        closerName: meta.closerName,
+      });
   const conversationSubject =
     meta.subject || formatSendblueThreadTitle(meta.fromName);
 

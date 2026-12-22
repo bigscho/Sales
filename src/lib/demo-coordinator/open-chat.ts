@@ -15,6 +15,7 @@ export interface OpenChatResult {
   created?: boolean;
   reason?:
     | "no_sendblue_group"
+    | "internal_group"
     | "bridge_disabled"
     | "create_failed"
     | "unavailable";
@@ -24,7 +25,9 @@ export interface OpenChatResult {
 
 export interface OpenChatDeps {
   enabled(): boolean;
-  findGroup(input: OpenChatInput): Promise<{ groupId: string } | null>;
+  findGroup(
+    input: OpenChatInput
+  ): Promise<{ groupId: string } | { reason: "no_sendblue_group" | "internal_group" } | null>;
   findMappedConversation(groupId: string): Promise<string | null>;
   knownHandles(groupId: string): Promise<Set<string>>;
   discover(groupId: string, handles: Set<string>): Promise<string | null>;
@@ -38,6 +41,18 @@ export interface OpenChatDeps {
   renameConversation?(conversationId: string, subject: string): Promise<void>;
 }
 
+/** Missing SendblueGroup rows may still open when a Missive mapping exists. */
+export function resolveSidebarGroupLookup(input: {
+  groupId: string;
+  group: { groupId: string; internal: boolean } | null;
+  mappedConversationId: string | null;
+}): { groupId: string } | { reason: "no_sendblue_group" | "internal_group" } {
+  if (input.group?.internal) return { reason: "internal_group" };
+  if (input.group && !input.group.internal) return { groupId: input.group.groupId };
+  if (input.mappedConversationId) return { groupId: input.groupId };
+  return { reason: "no_sendblue_group" };
+}
+
 export async function resolveOpenChat(
   input: OpenChatInput,
   deps: OpenChatDeps
@@ -45,14 +60,19 @@ export async function resolveOpenChat(
   if (!deps.enabled()) return { found: false, reason: "bridge_disabled" };
 
   const group = await deps.findGroup(input);
-  if (!group?.groupId) return { found: false, reason: "no_sendblue_group" };
+  if (!group) return { found: false, reason: "no_sendblue_group" };
+  if ("reason" in group) return { found: false, reason: group.reason };
+  if (!group.groupId) return { found: false, reason: "no_sendblue_group" };
 
   const meta = await deps.leadMeta(group.groupId);
   const mapped = await deps.findMappedConversation(group.groupId);
-  if (mapped) {
+  const renameLater = (conversationId: string) => {
     if (meta.subject && deps.renameConversation) {
-      await deps.renameConversation(mapped, meta.subject).catch(() => {});
+      void Promise.resolve(deps.renameConversation(conversationId, meta.subject)).catch(() => {});
     }
+  };
+  if (mapped) {
+    renameLater(mapped);
     return {
       found: true,
       conversationId: mapped,
@@ -65,9 +85,7 @@ export async function resolveOpenChat(
   const discovered = await deps.discover(group.groupId, handles);
   if (discovered) {
     await deps.saveMapping(group.groupId, discovered);
-    if (meta.subject && deps.renameConversation) {
-      await deps.renameConversation(discovered, meta.subject).catch(() => {});
-    }
+    renameLater(discovered);
     return {
       found: true,
       conversationId: discovered,
@@ -90,9 +108,7 @@ export async function resolveOpenChat(
   if (!conversationId) return { found: false, reason: "create_failed" };
 
   await deps.saveMapping(group.groupId, conversationId);
-  if (meta.subject && deps.renameConversation) {
-    await deps.renameConversation(conversationId, meta.subject).catch(() => {});
-  }
+  renameLater(conversationId);
   return {
     found: true,
     conversationId,

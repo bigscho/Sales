@@ -17,14 +17,17 @@ import { canonicalSourceKey } from "./keys";
 import {
   closerLabelFor,
   dedupeGcalAcrossCalendars,
+  displayProspectName,
   flagSameDayDuplicates,
   groupFor,
   isNonDemoMeetingText,
   keepCalendlyEvent,
+  keepDbOnlyDemo,
   keepGcalEvent,
   listingAddressFromQna,
   matchBooking,
   mergeCalendlyAndGcal,
+  mergeSameDayDuplicateRows,
   type BookingRowLite,
   type CalendlySourceItem,
   type GcalSourceItem,
@@ -159,7 +162,7 @@ async function fetchCalendlyDemos(startUtc: Date, endUtc: Date): Promise<Calendl
         startTime: event.start_time!,
         externalId: event.calendar_event?.external_id || null,
         hostEmail: event.event_memberships?.[0]?.user_email || null,
-        prospectName: invitee.name?.trim() || "Unknown",
+        prospectName: displayProspectName(invitee.name?.trim() || "Unknown", null, invitee.email),
         prospectEmail: invitee.email || null,
         prospectPhone: phoneQ?.answer || null,
         prospectTimezone: invitee.timezone || null,
@@ -286,7 +289,7 @@ async function fetchGcalDemos(
           ownerDeclined: attendees.some((a) => a.self === true && a.responseStatus === "declined"),
           externalAttendeeEmails: external.map((a) => a.email!),
           internalAttendeeCount,
-          prospectName: gcalProspectName(summary),
+          prospectName: displayProspectName(gcalProspectName(summary), null, external[0]?.email || null),
           prospectEmail: external[0]?.email || null,
           prospectPhone: (description.match(/Phone Number:\s*(.+)/i)?.[1] || "").trim() || null,
         });
@@ -392,7 +395,15 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
     const { live, superseded } = matchBooking(m, bookings);
     if (live) matchedBookingIds.add(live.id);
     const booking = live ?? superseded;
-    if (isNonDemoMeetingText(m.prospectName) || isNonDemoMeetingText(booking?.prospectName)) {
+    if (
+      isNonDemoMeetingText(m.prospectName) ||
+      isNonDemoMeetingText(booking?.prospectName) ||
+      !keepDbOnlyDemo({
+        prospectName: m.prospectName,
+        prospectPhone: m.prospectPhone,
+        prospectEmail: m.prospectEmail,
+      })
+    ) {
       continue;
     }
     const prospectPhone = m.prospectPhone || booking?.prospectPhone || null;
@@ -430,7 +441,7 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
       gcalEventId: m.gcalEventId,
       demoDate: m.startTime,
       demoDateEt: etDateString(new Date(m.startTime)),
-      prospectName: m.prospectName,
+      prospectName: displayProspectName(m.prospectName, booking?.prospectName, prospectEmail),
       prospectEmail,
       prospectPhone,
       prospectTimezone: m.prospectTimezone || booking?.prospectTimezone || null,
@@ -458,7 +469,16 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
   for (const b of bookings) {
     if (b.supersededAt || matchedBookingIds.has(b.id)) continue;
     if (!b.demo || b.demo.status !== "pending") continue;
-    if (isNonDemoMeetingText(b.prospectName)) continue;
+    if (
+      isNonDemoMeetingText(b.prospectName) ||
+      !keepDbOnlyDemo({
+        prospectName: b.prospectName,
+        prospectPhone: b.prospectPhone,
+        prospectEmail: b.prospectEmail,
+      })
+    ) {
+      continue;
+    }
     const label = closerLabelFor(b.demo.closer?.name ?? null, null);
     const group = groupFor(groups, [b.id], b.prospectPhone);
     const areaOnly = b.listingAddress ? null : await lookupFallbackArea(b.prospectEmail);
@@ -471,7 +491,7 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
       gcalEventId: b.googleEventId,
       demoDate: b.demoDate.toISOString(),
       demoDateEt: etDateString(b.demoDate),
-      prospectName: b.prospectName,
+      prospectName: displayProspectName(b.prospectName, b.prospectName, b.prospectEmail),
       prospectEmail: normalizeEmail(b.prospectEmail),
       prospectPhone: b.prospectPhone,
       prospectTimezone: b.prospectTimezone,
@@ -493,6 +513,10 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
       sources: ["db"],
     });
   }
+
+  const mergedRows = mergeSameDayDuplicateRows(items);
+  items.length = 0;
+  items.push(...mergedRows);
 
   const dupes = flagSameDayDuplicates(items);
   for (const item of items) {

@@ -80,7 +80,13 @@ function harness(over: Partial<Pick<Harness, "enabled" | "conversationId">> = {}
       },
     },
     async threadMeta() {
-      return { fromName: "Daysi Quiles", subject: "Daysi Quiles · Demo", labelIds: ["lab-today"] };
+      return {
+        fromName: "Daysi Quiles",
+        prospectPhone: "+14258706396",
+        closerName: "Colin",
+        subject: "Daysi Quiles · Demo",
+        labelIds: ["lab-today"],
+      };
     },
     async post(opts) {
       h.posts.push(opts);
@@ -330,15 +336,39 @@ test("message body is HTML-escaped with media link", async () => {
 
 test("inbound sender and subject use the lead name, never a raw phone", async () => {
   const h = harness();
-  h.deps.threadMeta = async () => ({ fromName: null, subject: null, labelIds: [] });
+  h.deps.threadMeta = async () => ({
+    fromName: null,
+    prospectPhone: "+14258706396",
+    subject: null,
+    labelIds: [],
+  });
   await processSendblueForMissive(inbound(), { internal: false }, h.deps);
   assert.equal(h.posts[0].fromName, "Prospect");
-  assert.equal(h.posts[0].conversationSubject, null);
+  assert.equal(h.posts[0].conversationSubject, "SendBlue demo thread");
 
   const named = harness();
   await processSendblueForMissive(inbound({ message_handle: "h-name" }), { internal: false }, named.deps);
   assert.equal(named.posts[0].fromName, "Daysi Quiles");
   assert.equal(named.posts[0].conversationSubject, "Daysi Quiles · Demo");
+});
+
+test("inbound text from a Grassfed team number is not labeled with the prospect name", async () => {
+  const team = harness();
+  await processSendblueForMissive(
+    inbound({ from_number: "+12109192134", message_handle: "h-team" }),
+    { internal: false },
+    team.deps
+  );
+  assert.equal(team.posts[0].fromName, "Grassfed Team");
+  assert.notEqual(team.posts[0].fromName, "Daysi Quiles");
+
+  const prospect = harness();
+  await processSendblueForMissive(
+    inbound({ from_number: "+14258706396", message_handle: "h-prospect" }),
+    { internal: false },
+    prospect.deps
+  );
+  assert.equal(prospect.posts[0].fromName, "Daysi Quiles");
 });
 
 test("oversized payloads are skipped", async () => {
