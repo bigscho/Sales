@@ -35,8 +35,10 @@ import {
   OPEN_CHAT_TIMEOUT_MS,
   openChatFailureMessage,
   openChatReasonMessage,
+  linkedMissiveThreadCount,
   sendblueCoverageLabel,
   shouldApplyThreadMatch,
+  sidebarFetchSignal,
 } from "@/lib/demo-coordinator/sidebar-labels";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -127,12 +129,15 @@ class ApiError extends Error {
 }
 
 function makeApi(jwt: string | null, onExpired: () => void) {
-  return async function api<T>(path: string, init?: RequestInit): Promise<T> {
-    const timeout = AbortSignal.timeout(OPEN_CHAT_TIMEOUT_MS);
-    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+  return async function api<T>(
+    path: string,
+    init?: RequestInit,
+    timeoutMs?: number
+  ): Promise<T> {
+    const signal = sidebarFetchSignal(timeoutMs, init?.signal);
     const res = await fetch(path, {
       ...init,
-      signal,
+      ...(signal ? { signal } : {}),
       headers: {
         ...(init?.headers || {}),
         ...(jwt ? { Authorization: `Bearer ${jwt}` } : {}),
@@ -1431,7 +1436,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
             prospectPhone: card.prospectPhone,
             sourceKey: card.sourceKey,
           }),
-        });
+        }, OPEN_CHAT_TIMEOUT_MS);
         if (r.found && r.conversationId) {
           loadAll();
           return { conversationId: r.conversationId, message: null };
@@ -1828,7 +1833,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
           </div>
           <div style={{ ...S.muted, fontSize: 11, marginBottom: 6 }}>
             {sendblueCoverageLabel(
-              (confirms.items ?? []).filter((c) => !!c.groupId || !!c.conversationId).length,
+              linkedMissiveThreadCount(confirms.items ?? []),
               confirms.items.length
             )}
           </div>

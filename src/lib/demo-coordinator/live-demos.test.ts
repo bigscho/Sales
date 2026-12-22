@@ -437,9 +437,45 @@ test("moved-day stale saved rows are dropped (Steve Likas case)", () => {
   const kept = dropMovedStoredRows(stored, {
     listDateEt: "2026-12-21",
     bookingDayById: new Map([["cmxrrvxf3", "2026-12-22"]]),
-    movedIdentities: [{ email: "steve@example.com", phone: "3135550100", groupId: null }],
+    movedIdentities: [
+      { email: "steve@example.com", phone: "3135550100", groupId: null, demoDateEt: "2026-12-22" },
+    ],
   });
   assert.deepEqual(kept, []);
+});
+
+test("past bookings never drop today's saved card", () => {
+  const stored = [
+    {
+      sourceKey: "booking:today-1",
+      bookingId: "today-1",
+      demoDate: "2026-12-22T19:30:00.000Z",
+      prospectName: "Debra Carpluk",
+      prospectEmail: "debra@example.com",
+      prospectPhone: "3135550199",
+      groupId: null,
+    },
+  ];
+  const kept = dropMovedStoredRows(stored, {
+    listDateEt: "2026-12-22",
+    bookingDayById: new Map([["today-1", "2026-12-22"]]),
+    movedIdentities: [
+      { email: "debra@example.com", phone: "3135550199", groupId: null, demoDateEt: "2026-12-15" },
+    ],
+  });
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].sourceKey, "booking:today-1");
+});
+
+test("Calendly Q&A words in the description do not hide a real demo", () => {
+  const ev = gcal({
+    eventId: "gev-qa",
+    summary: "Daysi Quiles and Colin Schofield",
+    description: "Event Name\nGrassfed Demo\nPlease sync the listing content before our sales call.",
+    isCalendly: true,
+    externalAttendeeEmails: ["daysi@example.com"],
+  });
+  assert.equal(keepGcalEvent(ev, new Set()), true);
 });
 
 test("allison.whittaker humanizes to Allison Whittaker", () => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveOpenChat, type OpenChatDeps } from "./open-chat";
+import { resolveOpenChat, resolveSidebarGroupLookup, type OpenChatDeps } from "./open-chat";
 
 function deps(over: Partial<OpenChatDeps> = {}): OpenChatDeps & {
   created: number;
@@ -41,6 +41,33 @@ test("returns the stored mapping without creating a conversation", async () => {
   assert.equal(d.created, 0);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(d.renamed, [{ id: "conv-mapped", subject: "John Smith · Demo" }]);
+});
+
+test("a saved Missive mapping can open even when the SendblueGroup row is missing", () => {
+  assert.deepEqual(
+    resolveSidebarGroupLookup({
+      groupId: "grp-mapped",
+      group: null,
+      mappedConversationId: "conv-1",
+    }),
+    { groupId: "grp-mapped" }
+  );
+  assert.deepEqual(
+    resolveSidebarGroupLookup({
+      groupId: "grp-missing",
+      group: null,
+      mappedConversationId: null,
+    }),
+    { reason: "no_sendblue_group" }
+  );
+  assert.deepEqual(
+    resolveSidebarGroupLookup({
+      groupId: "grp-internal",
+      group: { groupId: "grp-internal", internal: true },
+      mappedConversationId: "conv-internal",
+    }),
+    { reason: "internal_group" }
+  );
 });
 
 test("internal groups and missing SendBlue rows are not treated as valid groups", async () => {

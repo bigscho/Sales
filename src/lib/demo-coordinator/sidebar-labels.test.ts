@@ -7,8 +7,10 @@ import {
   OPEN_CHAT_TIMEOUT_MESSAGE,
   openChatFailureMessage,
   openChatReasonMessage,
+  linkedMissiveThreadCount,
   sendblueCoverageLabel,
   shouldApplyThreadMatch,
+  sidebarFetchSignal,
 } from "./sidebar-labels";
 import { groupLookupPhones, pickBookingForGroupPhones, resolveTextThreadProspectName } from "./group-booking";
 import { humanizeProspectName } from "./prospect-name";
@@ -91,4 +93,23 @@ test("allison.whittaker humanizes to Allison Whittaker", () => {
 
 test("SendBlue coverage helper is plain English", () => {
   assert.equal(sendblueCoverageLabel(6, 9), "6 of 9 have text threads linked");
+});
+
+test("Open Chat timeout is not applied to general sidebar API calls", () => {
+  assert.equal(sidebarFetchSignal(), undefined);
+  assert.equal(sidebarFetchSignal(0), undefined);
+  const openChat = sidebarFetchSignal(10_000);
+  assert.ok(openChat);
+  assert.equal(openChat?.aborted, false);
+});
+
+test("Confirms linked-thread count only includes Missive conversation mappings", () => {
+  assert.equal(
+    linkedMissiveThreadCount([
+      { conversationId: "conv-1" },
+      { conversationId: null },
+      { conversationId: "conv-2" },
+    ]),
+    2
+  );
 });

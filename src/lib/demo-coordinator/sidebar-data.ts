@@ -249,19 +249,26 @@ export async function getDemosPayload(
       const ten = normalizePhone10(card.prospectPhone);
       if (ten) identityFilters.push({ prospectPhone: { contains: ten } });
     }
-    const movedIdentities: Array<{ email: string | null; phone: string | null; groupId: string | null }> =
-      [];
+    const movedIdentities: Array<{
+      email: string | null;
+      phone: string | null;
+      groupId: string | null;
+      demoDateEt: string;
+    }> = [];
     if (identityFilters.length > 0) {
       const others = await prisma.booking.findMany({
         where: { supersededAt: null, OR: identityFilters },
         select: { prospectEmail: true, prospectPhone: true, demoDate: true },
       });
       for (const booking of others) {
-        if (etDateString(booking.demoDate) === ymd) continue;
+        const day = etDateString(booking.demoDate);
+        // Only a later active booking means this saved card moved forward.
+        if (day <= ymd) continue;
         movedIdentities.push({
           email: booking.prospectEmail,
           phone: booking.prospectPhone,
           groupId: null,
+          demoDateEt: day,
         });
       }
     }

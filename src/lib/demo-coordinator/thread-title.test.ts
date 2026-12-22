@@ -53,6 +53,34 @@ test("inbound SendBlue text from a team number is not labeled with the prospect 
     }, directory),
     "Mary Murray"
   );
+  assert.equal(
+    formatInboundSenderName("+13146069133", {
+      prospectName: "Mary Murray",
+      prospectPhone: "+16023808735",
+    }, directory),
+    "Grassfed Team"
+  );
+  assert.equal(
+    formatInboundSenderName("+17742758299", {
+      prospectName: "Mary Murray",
+      prospectPhone: "+16023808735",
+    }, directory),
+    "Grassfed Team"
+  );
+  assert.equal(
+    formatInboundSenderName("+16025550999", {
+      prospectName: "Mary Murray",
+      prospectPhone: "+16023808735",
+    }, directory),
+    "Mary Murray (group)"
+  );
+  assert.equal(
+    formatInboundSenderName("+16025550999", {
+      prospectName: null,
+      prospectPhone: "+16023808735",
+    }, directory),
+    "Prospect"
+  );
 });
 
 test("pickLeadName prefers booking/demo/contact names over phones", () => {

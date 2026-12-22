@@ -12,6 +12,7 @@ import {
 } from "@/lib/demo-calendars";
 import { normalizeEmailLower, normalizePhone10 } from "./keys";
 import { preferProspectDisplayName } from "./prospect-name";
+import { etDateString } from "./et-days";
 
 // === Source item shapes (normalized by the fetchers) ===
 
@@ -120,9 +121,10 @@ export function keepGcalEvent(
   if (ev.ownerDeclined) return false;
   if (ev.externalAttendeeEmails.length === 0) return false;
   // Non-demo titles always lose, even when a stale gcal_sync booking id exists.
+  // Scan the event title / Calendly event-type line only — never the full Q&A
+  // description, which can contain words like "content", "sync", or "sales call".
   if (
     isNonDemoMeetingText(ev.summary) ||
-    isNonDemoMeetingText(ev.description) ||
     isNonDemoMeetingText(parseGcalEventTypeName(ev.description))
   ) {
     return false;
@@ -131,15 +133,14 @@ export function keepGcalEvent(
   const eventTypeName = parseGcalEventTypeName(ev.description);
   if (ev.isCalendly) {
     if (eventTypeName && !keepCalendlyEvent(eventTypeName)) return false;
-    if (!eventTypeName && isNonDemoMeetingText(ev.description)) return false;
     return true;
   }
 
   const prospectLike = looksLikeProspectDemo(ev.summary, ev.description);
   if ((ev.internalAttendeeCount ?? 0) >= 3 && !prospectLike) return false;
   if (knownGcalBookingEventIds.has(ev.eventId)) {
-    // Known-booking shortcut still cannot resurrect a non-demo meeting.
-    return !isNonDemoMeetingText(ev.summary) && !isNonDemoMeetingText(ev.description);
+    // Known-booking shortcut still cannot resurrect a non-demo meeting title.
+    return !isNonDemoMeetingText(ev.summary);
   }
   return prospectLike;
 }
@@ -336,16 +337,28 @@ export function mergeSameDayDuplicateRows<T extends CoordinatorRowLite>(rows: T[
   return kept;
 }
 
+function rowDateEt(row: CoordinatorRowLite, fallback: string): string {
+  if (!row.demoDate) return fallback;
+  const parsed = new Date(row.demoDate);
+  if (Number.isNaN(parsed.getTime())) return fallback;
+  return etDateString(parsed);
+}
+
 /**
- * Drop stored-only rows whose booking (or matching live identity) now lives on
- * a different ET day — the Steve Likas moved-demo case.
+ * Drop stored-only rows whose booking moved, or whose email/phone has a newer
+ * active booking on a later ET day. Past/earlier bookings never drop today's card.
  */
 export function dropMovedStoredRows<T extends CoordinatorRowLite>(
   storedOnly: T[],
   opts: {
     listDateEt: string;
     bookingDayById: Map<string, string>;
-    movedIdentities: Array<{ email: string | null; phone: string | null; groupId: string | null }>;
+    movedIdentities: Array<{
+      email: string | null;
+      phone: string | null;
+      groupId: string | null;
+      demoDateEt: string;
+    }>;
   }
 ): T[] {
   return storedOnly.filter((row) => {
@@ -353,7 +366,9 @@ export function dropMovedStoredRows<T extends CoordinatorRowLite>(
       const day = opts.bookingDayById.get(row.bookingId);
       if (day && day !== opts.listDateEt) return false;
     }
+    const storedDay = rowDateEt(row, opts.listDateEt);
     for (const moved of opts.movedIdentities) {
+      if (!moved.demoDateEt || moved.demoDateEt <= storedDay) continue;
       if (row.groupId && moved.groupId && row.groupId === moved.groupId) return false;
       const email = normalizeEmailLower(row.prospectEmail);
       const movedEmail = normalizeEmailLower(moved.email);

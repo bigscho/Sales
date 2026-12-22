@@ -9,7 +9,12 @@ import {
   updateConversationSubjects,
 } from "@/lib/missive";
 import { normalizePhone10 } from "./keys";
-import { resolveOpenChat, type OpenChatInput, type OpenChatResult } from "./open-chat";
+import {
+  resolveOpenChat,
+  resolveSidebarGroupLookup,
+  type OpenChatInput,
+  type OpenChatResult,
+} from "./open-chat";
 import { formatSendblueThreadTitle, pickLeadName } from "./thread-title";
 import { groupLookupPhones } from "./group-booking";
 import { isGrassfedTeamPhone } from "./team-phones";
@@ -93,9 +98,17 @@ async function groupIdIfProspect(groupId: string): Promise<
     where: { groupId },
     select: { groupId: true, internal: true },
   });
-  if (!row) return { reason: "no_sendblue_group" };
-  if (row.internal) return { reason: "internal_group" };
-  return { groupId: row.groupId };
+  const mapped = row
+    ? null
+    : await prisma.missiveConversation.findUnique({
+        where: { groupId },
+        select: { missiveConversationId: true },
+      });
+  return resolveSidebarGroupLookup({
+    groupId,
+    group: row,
+    mappedConversationId: mapped?.missiveConversationId ?? null,
+  });
 }
 
 export async function openChatForSidebar(input: OpenChatInput): Promise<OpenChatResult> {

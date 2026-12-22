@@ -41,6 +41,18 @@ export interface OpenChatDeps {
   renameConversation?(conversationId: string, subject: string): Promise<void>;
 }
 
+/** Missing SendblueGroup rows may still open when a Missive mapping exists. */
+export function resolveSidebarGroupLookup(input: {
+  groupId: string;
+  group: { groupId: string; internal: boolean } | null;
+  mappedConversationId: string | null;
+}): { groupId: string } | { reason: "no_sendblue_group" | "internal_group" } {
+  if (input.group?.internal) return { reason: "internal_group" };
+  if (input.group && !input.group.internal) return { groupId: input.group.groupId };
+  if (input.mappedConversationId) return { groupId: input.groupId };
+  return { reason: "no_sendblue_group" };
+}
+
 export async function resolveOpenChat(
   input: OpenChatInput,
   deps: OpenChatDeps

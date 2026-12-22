@@ -2,7 +2,7 @@
 // conversation list by lead name, so subjects and sender names must never be
 // raw phone numbers or opaque group ids when a booking/demo/contact name exists.
 
-import { formatPhoneDisplay, normalizePhone10 } from "./keys";
+import { normalizePhone10 } from "./keys";
 import { preferProspectDisplayName } from "./prospect-name";
 import {
   isGrassfedTeamPhone,
@@ -104,15 +104,16 @@ export function formatInboundSenderName(
 ): string {
   const fromTen = normalizePhone10(fromId);
   const prospectTen = normalizePhone10(meta.prospectPhone);
+  // Team / closer / SendBlue line numbers never inherit a prospect name.
+  if (fromTen && isGrassfedTeamPhone(fromTen, directory)) {
+    return "Grassfed Team";
+  }
   if (fromTen && prospectTen && fromTen === prospectTen) {
     return formatSendblueSenderName(meta.prospectName);
   }
-  if (fromTen && isGrassfedTeamPhone(fromTen, directory)) {
-    return directory.closerByPhone.get(fromTen) || "Grassfed Team";
-  }
-  const formatted = formatPhoneDisplay(fromId);
-  if (formatted) return formatted;
-  return formatSendblueSenderName(null);
+  const groupName = cleanLeadName(meta.prospectName);
+  if (groupName) return `${formatSendblueSenderName(groupName)} (group)`;
+  return "Prospect";
 }
 
 /** Pick the first usable lead name from booking / demo / coordinator / contact. */

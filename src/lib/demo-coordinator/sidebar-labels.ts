@@ -5,6 +5,24 @@
 export const OPEN_CHAT_TIMEOUT_MS = 10_000;
 export const OPEN_CHAT_TIMEOUT_MESSAGE = "Still looking — try again";
 
+/** Abort signal for a sidebar fetch. Omit timeoutMs for unbounded list/search/save calls. */
+export function sidebarFetchSignal(
+  timeoutMs?: number,
+  existing?: AbortSignal | null
+): AbortSignal | undefined {
+  if (!timeoutMs || timeoutMs <= 0) return existing ?? undefined;
+  const timeout = AbortSignal.timeout(timeoutMs);
+  if (!existing) return timeout;
+  return AbortSignal.any([existing, timeout]);
+}
+
+/** Honest Missive-link coverage: only rows with a stored conversation id count. */
+export function linkedMissiveThreadCount(
+  items: Array<{ conversationId?: string | null }>
+): number {
+  return items.filter((item) => !!item.conversationId).length;
+}
+
 export type OpenChatReason =
   | "no_sendblue_group"
   | "internal_group"
