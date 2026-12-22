@@ -40,6 +40,11 @@ import {
   shouldApplyThreadMatch,
   sidebarFetchSignal,
 } from "@/lib/demo-coordinator/sidebar-labels";
+import {
+  missiveEmailComposeOptions,
+  prospectEmailAddress,
+  prospectMailtoUrl,
+} from "@/lib/demo-coordinator/missive-compose";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 declare global {
@@ -630,17 +635,20 @@ function DemoCard({
     }
   };
 
+  const prospectEmail = prospectEmailAddress(card.prospectEmail);
   const email = () => {
+    const options = missiveEmailComposeOptions({
+      email: card.prospectEmail,
+      name: card.prospectName,
+    });
+    if (!options) return;
     const M = missive();
-    if (!card.prospectEmail) return;
     if (M?.compose) {
-      M.compose({
-        to_fields: [{ address: card.prospectEmail, name: card.prospectName }],
-        subject: "Our call",
-      });
-    } else {
-      missiveOpenUrl(`mailto:${card.prospectEmail}`);
+      M.compose(options);
+      return;
     }
+    const mailto = prospectMailtoUrl(card.prospectEmail);
+    if (mailto) missiveOpenUrl(mailto);
   };
 
   return (
@@ -822,8 +830,9 @@ function DemoCard({
               {chatBusy ? "Opening…" : "Open Chat"}
             </button>
             <button
-              style={{ ...S.btn, ...(card.prospectEmail ? {} : { opacity: 0.45, cursor: "default" }) }}
-              disabled={!card.prospectEmail}
+              style={{ ...S.btn, ...(prospectEmail ? {} : { opacity: 0.45, cursor: "default" }) }}
+              disabled={!prospectEmail}
+              title={prospectEmail ? `Email ${prospectEmail}` : "No email on file"}
               onClick={email}
             >
               Email{card.closerName ? ` as ${card.closerName}` : ""}
