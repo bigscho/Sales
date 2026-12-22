@@ -2,8 +2,17 @@
 // conversation list by lead name, so subjects and sender names must never be
 // raw phone numbers or opaque group ids when a booking/demo/contact name exists.
 
+import { formatPhoneDisplay, normalizePhone10 } from "./keys";
+import { preferProspectDisplayName } from "./prospect-name";
+import {
+  isGrassfedTeamPhone,
+  teamPhoneDirectory,
+  type TeamPhoneDirectory,
+} from "./team-phones";
+
 const PHONE_LIKE = /^\+?\(?\d[\d\s().-]{6,}$/;
 const GROUP_LIKE = /^(grp[_-]?|sb-group:|group[_-])/i;
+const ET = "America/New_York";
 
 export function looksLikePhoneNumber(value: string | null | undefined): boolean {
   const raw = String(value ?? "").trim();
@@ -22,22 +31,51 @@ export function looksLikeGroupId(value: string | null | undefined): boolean {
 
 /** Clean a candidate lead name; null when it is empty, a phone, or a group id. */
 export function cleanLeadName(value: string | null | undefined): string | null {
-  const name = String(value ?? "").replace(/\s+/g, " ").trim();
-  if (!name) return null;
+  const preferred = preferProspectDisplayName(value);
+  const name = preferred === "Unknown" ? String(value ?? "").replace(/\s+/g, " ").trim() : preferred;
+  if (!name || name === "Unknown") return null;
   if (looksLikePhoneNumber(name) || looksLikeGroupId(name)) return null;
-  if (name.toLowerCase() === "unknown" || name.toLowerCase() === "unknown (text thread)") {
+  const lower = name.toLowerCase();
+  if (lower === "unknown" || lower === "unknown (text thread)" || lower.startsWith("text thread")) {
     return null;
   }
   return name;
 }
 
+export interface ThreadTitleMeta {
+  demoDate?: Date | string | null;
+  closerName?: string | null;
+}
+
+function formatDemoWhen(demoDate: Date | string | null | undefined): string | null {
+  if (!demoDate) return null;
+  const date = demoDate instanceof Date ? demoDate : new Date(demoDate);
+  if (Number.isNaN(date.getTime())) return null;
+  const weekday = new Intl.DateTimeFormat("en-US", { timeZone: ET, weekday: "short" }).format(date);
+  const time = new Intl.DateTimeFormat("en-US", {
+    timeZone: ET,
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+  return `${weekday} ${time}`;
+}
+
 /**
- * Conversation subject / display title. Prefer "Jane Doe · Demo" when the
- * lead's full name is known; otherwise null so callers do not stamp a phone.
+ * Conversation subject / display title. Always returns a human subject so
+ * Missive never falls back to a raw phone list.
+ * Examples: "Mary Murray · Demo Tue 2:30 PM · Matthew", "Mary Murray · Demo",
+ * "SendBlue demo thread".
  */
-export function formatSendblueThreadTitle(leadName: string | null | undefined): string | null {
+export function formatSendblueThreadTitle(
+  leadName: string | null | undefined,
+  meta: ThreadTitleMeta = {}
+): string {
   const name = cleanLeadName(leadName);
-  if (!name) return null;
+  if (!name) return "SendBlue demo thread";
+  const when = formatDemoWhen(meta.demoDate);
+  const closer = (meta.closerName || "").trim().split(/\s+/)[0] || null;
+  if (when && closer) return `${name} · Demo ${when} · ${closer}`;
+  if (when) return `${name} · Demo ${when}`;
   return `${name} · Demo`;
 }
 
@@ -47,6 +85,34 @@ export function formatSendblueSenderName(
   fallback = "Prospect"
 ): string {
   return cleanLeadName(leadName) || fallback;
+}
+
+export interface InboundSenderMeta {
+  prospectName?: string | null;
+  prospectPhone?: string | null;
+  closerName?: string | null;
+}
+
+/**
+ * Name an inbound SendBlue message by the actual sender number. Team numbers
+ * never inherit the prospect's name.
+ */
+export function formatInboundSenderName(
+  fromId: string | null | undefined,
+  meta: InboundSenderMeta,
+  directory: TeamPhoneDirectory = teamPhoneDirectory()
+): string {
+  const fromTen = normalizePhone10(fromId);
+  const prospectTen = normalizePhone10(meta.prospectPhone);
+  if (fromTen && prospectTen && fromTen === prospectTen) {
+    return formatSendblueSenderName(meta.prospectName);
+  }
+  if (fromTen && isGrassfedTeamPhone(fromTen, directory)) {
+    return directory.closerByPhone.get(fromTen) || "Grassfed Team";
+  }
+  const formatted = formatPhoneDisplay(fromId);
+  if (formatted) return formatted;
+  return formatSendblueSenderName(null);
 }
 
 /** Pick the first usable lead name from booking / demo / coordinator / contact. */

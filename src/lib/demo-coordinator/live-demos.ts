@@ -10,7 +10,8 @@ import {
   COLD_EMAIL_CALENDAR_EMAIL,
   ADMIN_CALENDAR_EMAIL,
 } from "@/lib/demo-calendars";
-import { normalizePhone10 } from "./keys";
+import { normalizeEmailLower, normalizePhone10 } from "./keys";
+import { preferProspectDisplayName } from "./prospect-name";
 
 // === Source item shapes (normalized by the fetchers) ===
 
@@ -77,7 +78,7 @@ export function parseGcalEventTypeName(description: string | null | undefined): 
  * a demo signal — training and kickoff titles include the company name.
  */
 const NON_DEMO_MEETING_RE =
-  /\b(training|kick-?offs?|onboarding|interviews?|recruit(?:ing|ment)?|hiring|stand-?ups?|payroll|billing|vendors?|legal|podcasts?|coaching|sdr|internal|all[- ]hands|office hours|operational|1\s*[:\-]\s*1|team(?:\s+(?:meeting|sync|standup|call))?|sync|content)\b/i;
+  /\b(training|kick-?offs?|onboarding|interviews?|recruit(?:ing|ment)?|hiring|stand-?ups?|payroll|billing|vendors?|legal|podcasts?|coaching|sdr|internal|all[- ]hands|office hours|operational|1\s*[:\-]\s*1|team(?:\s+(?:meeting|sync|standup|call))?|sync|content|strategy calls?|talk to sales|dealmachine|sales calls?)\b/i;
 
 export function isNonDemoMeetingText(text: string | null | undefined): boolean {
   return NON_DEMO_MEETING_RE.test(text || "");
@@ -118,7 +119,12 @@ export function keepGcalEvent(
   if (ev.isAllDay || !ev.startTime) return false;
   if (ev.ownerDeclined) return false;
   if (ev.externalAttendeeEmails.length === 0) return false;
-  if (isNonDemoMeetingText(ev.summary) || isNonDemoMeetingText(parseGcalEventTypeName(ev.description))) {
+  // Non-demo titles always lose, even when a stale gcal_sync booking id exists.
+  if (
+    isNonDemoMeetingText(ev.summary) ||
+    isNonDemoMeetingText(ev.description) ||
+    isNonDemoMeetingText(parseGcalEventTypeName(ev.description))
+  ) {
     return false;
   }
 
@@ -131,8 +137,20 @@ export function keepGcalEvent(
 
   const prospectLike = looksLikeProspectDemo(ev.summary, ev.description);
   if ((ev.internalAttendeeCount ?? 0) >= 3 && !prospectLike) return false;
-  if (knownGcalBookingEventIds.has(ev.eventId)) return true;
+  if (knownGcalBookingEventIds.has(ev.eventId)) {
+    // Known-booking shortcut still cannot resurrect a non-demo meeting.
+    return !isNonDemoMeetingText(ev.summary) && !isNonDemoMeetingText(ev.description);
+  }
   return prospectLike;
+}
+
+/** DB-only pending rows still have to look like real prospect demos. */
+export function keepDbOnlyDemo(booking: {
+  prospectName: string;
+  prospectPhone?: string | null;
+  prospectEmail?: string | null;
+}): boolean {
+  return !isNonDemoMeetingText(booking.prospectName);
 }
 
 /** Cross-calendar dedupe: the same GCal event id on several calendars counts once. */
@@ -253,6 +271,107 @@ export function closerLabelFor(
   if (n === COLD_EMAIL_CALENDAR_EMAIL) return { closerName: null, calendarLabel: "Cold email calendar" };
   if (n === ADMIN_CALENDAR_EMAIL) return { closerName: null, calendarLabel: "Admin calendar" };
   return { closerName: null, calendarLabel: null };
+}
+
+// === Same-day merge / moved-row cleanup ===
+
+export interface CoordinatorRowLite {
+  sourceKey: string;
+  bookingId: string | null;
+  demoDate: string | null;
+  prospectName: string;
+  prospectEmail: string | null;
+  prospectPhone: string | null;
+  groupId: string | null;
+  sources?: string[];
+  conversationId?: string | null;
+  listingAddress?: string | null;
+}
+
+function rowRichness(row: CoordinatorRowLite): number {
+  let score = 0;
+  if (row.bookingId) score += 8;
+  if (row.groupId) score += 4;
+  if (row.conversationId) score += 2;
+  if (row.prospectPhone) score += 2;
+  if (row.prospectEmail) score += 1;
+  if (row.listingAddress) score += 1;
+  if ((row.sources || []).includes("calendly")) score += 1;
+  if ((row.sources || []).includes("gcal")) score += 1;
+  if ((row.sources || []).includes("db")) score += 1;
+  return score;
+}
+
+function rowsShareIdentity(a: CoordinatorRowLite, b: CoordinatorRowLite): boolean {
+  if (a.groupId && b.groupId && a.groupId === b.groupId) return true;
+  const emailA = normalizeEmailLower(a.prospectEmail);
+  const emailB = normalizeEmailLower(b.prospectEmail);
+  if (emailA && emailB && emailA === emailB) return true;
+  const phoneA = normalizePhone10(a.prospectPhone);
+  const phoneB = normalizePhone10(b.prospectPhone);
+  return !!phoneA && phoneA === phoneB;
+}
+
+function startsWithinMs(aIso: string | null, bIso: string | null, ms: number): boolean {
+  if (!aIso || !bIso) return false;
+  return Math.abs(new Date(aIso).getTime() - new Date(bIso).getTime()) <= ms;
+}
+
+/**
+ * Merge same-day rows that share email, phone, or groupId and start within
+ * 5 minutes. Keeps the richer row (booking id, group, phone, sources).
+ */
+export function mergeSameDayDuplicateRows<T extends CoordinatorRowLite>(rows: T[]): T[] {
+  const kept: T[] = [];
+  for (const row of rows) {
+    const idx = kept.findIndex(
+      (existing) => rowsShareIdentity(existing, row) && startsWithinMs(existing.demoDate, row.demoDate, 5 * 60_000)
+    );
+    if (idx < 0) {
+      kept.push(row);
+      continue;
+    }
+    kept[idx] = rowRichness(row) > rowRichness(kept[idx]) ? row : kept[idx];
+  }
+  return kept;
+}
+
+/**
+ * Drop stored-only rows whose booking (or matching live identity) now lives on
+ * a different ET day — the Steve Likas moved-demo case.
+ */
+export function dropMovedStoredRows<T extends CoordinatorRowLite>(
+  storedOnly: T[],
+  opts: {
+    listDateEt: string;
+    bookingDayById: Map<string, string>;
+    movedIdentities: Array<{ email: string | null; phone: string | null; groupId: string | null }>;
+  }
+): T[] {
+  return storedOnly.filter((row) => {
+    if (row.bookingId) {
+      const day = opts.bookingDayById.get(row.bookingId);
+      if (day && day !== opts.listDateEt) return false;
+    }
+    for (const moved of opts.movedIdentities) {
+      if (row.groupId && moved.groupId && row.groupId === moved.groupId) return false;
+      const email = normalizeEmailLower(row.prospectEmail);
+      const movedEmail = normalizeEmailLower(moved.email);
+      if (email && movedEmail && email === movedEmail) return false;
+      const phone = normalizePhone10(row.prospectPhone);
+      const movedPhone = normalizePhone10(moved.phone);
+      if (phone && movedPhone && phone === movedPhone) return false;
+    }
+    return true;
+  });
+}
+
+export function displayProspectName(
+  liveName: string | null | undefined,
+  bookingName?: string | null,
+  email?: string | null
+): string {
+  return preferProspectDisplayName(bookingName, liveName, email);
 }
 
 // === Duplicate hinting ===

@@ -37,9 +37,11 @@ export async function POST(request: NextRequest) {
   try {
     const result = await openChatForSidebar({ groupId, bookingId, prospectPhone, sourceKey });
     if (!result.found) {
+      const reason = result.reason || "unavailable";
+      console.error("open-chat unresolved:", { reason, groupId, bookingId, sourceKey });
       return sidebarJson({
         found: false,
-        reason: result.reason || "unavailable",
+        reason,
       });
     }
     return sidebarJson({
@@ -53,6 +55,6 @@ export async function POST(request: NextRequest) {
       return sidebarJson({ error: "migration_pending" }, { status: 503 });
     }
     console.error("open-chat failed:", err instanceof Error ? err.message : "error");
-    return sidebarJson({ error: "unavailable" }, { status: 503 });
+    return sidebarJson({ found: false, reason: "unavailable", error: "unavailable" }, { status: 503 });
   }
 }

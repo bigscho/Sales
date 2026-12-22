@@ -41,6 +41,21 @@ function fakeFetch(responses: Array<{ status: number; body?: string; headers?: R
   return { impl, calls };
 }
 
+function fakeFetchByUrl(
+  handler: (url: string) => { status: number; body?: string; headers?: Record<string, string> }
+) {
+  const calls: FetchCall[] = [];
+  const impl = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(url), init: init || {} });
+    const next = handler(String(url));
+    return new Response(next.body ?? "", {
+      status: next.status,
+      headers: next.headers,
+    });
+  }) as typeof fetch;
+  return { impl, calls };
+}
+
 test("missiveEnabled requires flag + token + channel id", () => {
   assert.equal(missiveEnabled(ENV), true);
   assert.equal(missiveEnabled({ ...ENV, MISSIVE_BRIDGE_ENABLED: "yes" }), false);
@@ -133,21 +148,53 @@ test("messagesBelongToGroup matches sb-group references and known sb-msg handles
 
 test("discoverConversationForGroup scans conversations and stops at the match", async () => {
   const now = Date.now();
-  const { impl } = fakeFetch([
-    {
-      status: 200,
-      body: JSON.stringify({
-        conversations: [
-          { id: "c1", last_activity_at: Math.floor(now / 1000) - 60 },
-          { id: "c2", last_activity_at: Math.floor(now / 1000) - 120 },
-        ],
-      }),
-    },
-    { status: 200, body: JSON.stringify({ messages: [{ external_id: "sb-msg:other" }] }) },
-    { status: 200, body: JSON.stringify({ messages: [{ references: ["sb-group:grp1"] }] }) },
-  ]);
+  const { impl } = fakeFetchByUrl((url) => {
+    if (url.includes("/conversations?") || url.endsWith("/conversations")) {
+      return {
+        status: 200,
+        body: JSON.stringify({
+          conversations: [
+            { id: "c1", last_activity_at: Math.floor(now / 1000) - 60 },
+            { id: "c2", last_activity_at: Math.floor(now / 1000) - 120 },
+          ],
+        }),
+      };
+    }
+    if (url.includes("/conversations/c1/messages")) {
+      return { status: 200, body: JSON.stringify({ messages: [{ external_id: "sb-msg:other" }] }) };
+    }
+    if (url.includes("/conversations/c2/messages")) {
+      return { status: 200, body: JSON.stringify({ messages: [{ references: ["sb-group:grp1"] }] }) };
+    }
+    return { status: 404, body: "{}" };
+  });
   const id = await discoverConversationForGroup("grp1", new Set(), ENV, impl, now);
   assert.equal(id, "c2");
+});
+
+test("discoverConversationForGroup matches sb-group metadata before fetching messages", async () => {
+  const now = Date.now();
+  const { impl, calls } = fakeFetchByUrl((url) => {
+    if (url.includes("/conversations?")) {
+      return {
+        status: 200,
+        body: JSON.stringify({
+          conversations: [
+            {
+              id: "c-meta",
+              last_activity_at: Math.floor(now / 1000) - 30,
+              subject: "sb-group:grp-meta",
+              authors: [{ address: "+14258706396" }],
+            },
+          ],
+        }),
+      };
+    }
+    return { status: 500, body: "should not fetch messages" };
+  });
+  const id = await discoverConversationForGroup("grp-meta", new Set(), ENV, impl, now);
+  assert.equal(id, "c-meta");
+  assert.equal(calls.some((c) => c.url.includes("/messages")), false);
 });
 
 test("discoverConversationForGroup gives up past the 14-day bound", async () => {

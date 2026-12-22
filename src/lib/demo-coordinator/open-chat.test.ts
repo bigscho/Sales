@@ -39,7 +39,18 @@ test("returns the stored mapping without creating a conversation", async () => {
   assert.equal(r.found, true);
   assert.equal(r.conversationId, "conv-mapped");
   assert.equal(d.created, 0);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(d.renamed, [{ id: "conv-mapped", subject: "John Smith · Demo" }]);
+});
+
+test("internal groups and missing SendBlue rows are not treated as valid groups", async () => {
+  const internal = deps({ findGroup: async () => ({ reason: "internal_group" }) });
+  assert.deepEqual(await resolveOpenChat({ groupId: "grp-internal" }, internal), {
+    found: false,
+    reason: "internal_group",
+  });
+  const missing = deps({ findGroup: async () => ({ reason: "no_sendblue_group" }) });
+  assert.equal((await resolveOpenChat({ groupId: "missing" }, missing)).reason, "no_sendblue_group");
 });
 
 test("discovers an unmapped conversation and persists it", async () => {

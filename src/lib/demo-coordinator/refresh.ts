@@ -6,7 +6,7 @@
 
 import { prisma } from "@/lib/db";
 import {
-  discoverConversationForGroup,
+  discoverConversationsForGroups,
   missiveEnabled,
   setConversationLabelsBatch,
   type LabelUpdate,
@@ -125,24 +125,33 @@ async function linkActiveDemoConversations(today: string, nextDemoDay: string): 
     mappedConversationIds,
   });
   if (missing.length === 0) return 0;
-  const linked = await linkMissingDemoConversations(missing, {
-    async handles(groupId) {
+  const handleEntries = await Promise.all(
+    missing.map(async (groupId) => {
       const forwarded = await prisma.missiveForwardedMessage.findMany({
         where: { groupId },
         select: { sendblueHandle: true },
         take: 200,
       });
-      return new Set(forwarded.map((row) => row.sendblueHandle));
-    },
-    discover: (groupId, handles) => discoverConversationForGroup(groupId, handles),
-    async save(groupId, conversationId) {
-      await prisma.missiveConversation.upsert({
-        where: { groupId },
-        create: { groupId, missiveConversationId: conversationId },
-        update: { missiveConversationId: conversationId },
-      });
-    },
+      return { groupId, handles: new Set(forwarded.map((row) => row.sendblueHandle)) };
+    })
+  );
+  // One shared conversation-list walk (past the old 250-row cap) so unlinked
+  // Today/Tomorrow SendBlue threads can be reconciled inside the cron budget.
+  const discovered = await discoverConversationsForGroups(handleEntries, process.env, fetch, Date.now(), {
+    budgetMs: 25_000,
+    maxPages: 24,
   });
+  const linked: Array<{ groupId: string; conversationId: string }> = [];
+  for (const groupId of missing) {
+    const conversationId = discovered.get(groupId);
+    if (!conversationId) continue;
+    await prisma.missiveConversation.upsert({
+      where: { groupId },
+      create: { groupId, missiveConversationId: conversationId },
+      update: { missiveConversationId: conversationId },
+    });
+    linked.push({ groupId, conversationId });
+  }
   return linked.length;
 }
 

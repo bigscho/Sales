@@ -8,7 +8,12 @@ import { normalizeCallLog, type CallLogEntry } from "./call-log";
 import { listLiveDemos, demoDaysAhead, type LiveDemoDisplay } from "./live-sync";
 import { upsertConfirmItems } from "./coordinator-items";
 import { normalizePhone10 } from "./keys";
-import { isNonDemoMeetingText } from "./live-demos";
+import {
+  displayProspectName,
+  dropMovedStoredRows,
+  isNonDemoMeetingText,
+  mergeSameDayDuplicateRows,
+} from "./live-demos";
 import { coordinatorConfirmStatus, isMiaConfirmed } from "./confirm-status";
 
 export interface SidebarDemoCard {
@@ -99,7 +104,11 @@ function toCard(
     bookingId: live?.bookingId ?? stored?.bookingId ?? null,
     demoDate: live?.demoDate ?? stored?.demoDate?.toISOString() ?? null,
     demoDateEt: live?.demoDateEt ?? stored!.listDateEt,
-    prospectName: live?.prospectName ?? stored!.prospectName,
+    prospectName: displayProspectName(
+      live?.prospectName ?? stored!.prospectName,
+      live?.prospectName ?? stored!.prospectName,
+      live?.prospectEmail ?? stored?.prospectEmail ?? null
+    ),
     prospectEmail: live?.prospectEmail ?? stored?.prospectEmail ?? null,
     prospectPhone: live?.prospectPhone ?? stored?.prospectPhone ?? null,
     prospectTimezone: live?.prospectTimezone ?? null,
@@ -202,6 +211,7 @@ export async function getDemosPayload(
   }
   // Stored-only items (live source failed, or the demo vanished from the
   // calendars): keep showing the saved card so her call log never disappears.
+  const storedOnly: SidebarDemoCard[] = [];
   for (const s of stored) {
     if (liveKeys.has(s.sourceKey)) continue;
     // Drop leaked internal meetings that were upserted before the filter
@@ -216,8 +226,56 @@ export async function getDemosPayload(
     if (!storedCard.inviteStatus && s.bookingId) {
       storedCard.inviteStatus = inviteByBooking.get(s.bookingId) ?? null;
     }
-    cards.push(storedCard);
+    storedOnly.push(storedCard);
   }
+
+  let keptStored = storedOnly;
+  if (!live.liveSyncError && storedOnly.length > 0) {
+    const storedBookingIdsForMove = storedOnly
+      .map((c) => c.bookingId)
+      .filter((id): id is string => !!id);
+    const movedBookings = storedBookingIdsForMove.length
+      ? await prisma.booking.findMany({
+          where: { id: { in: storedBookingIdsForMove } },
+          select: { id: true, demoDate: true, prospectEmail: true, prospectPhone: true },
+        })
+      : [];
+    const bookingDayById = new Map(movedBookings.map((b) => [b.id, etDateString(b.demoDate)]));
+    const identityFilters: object[] = [];
+    for (const card of storedOnly) {
+      if (card.prospectEmail) {
+        identityFilters.push({ prospectEmail: { equals: card.prospectEmail, mode: "insensitive" } });
+      }
+      const ten = normalizePhone10(card.prospectPhone);
+      if (ten) identityFilters.push({ prospectPhone: { contains: ten } });
+    }
+    const movedIdentities: Array<{ email: string | null; phone: string | null; groupId: string | null }> =
+      [];
+    if (identityFilters.length > 0) {
+      const others = await prisma.booking.findMany({
+        where: { supersededAt: null, OR: identityFilters },
+        select: { prospectEmail: true, prospectPhone: true, demoDate: true },
+      });
+      for (const booking of others) {
+        if (etDateString(booking.demoDate) === ymd) continue;
+        movedIdentities.push({
+          email: booking.prospectEmail,
+          phone: booking.prospectPhone,
+          groupId: null,
+        });
+      }
+    }
+    keptStored = dropMovedStoredRows(storedOnly, {
+      listDateEt: ymd,
+      bookingDayById,
+      movedIdentities,
+    });
+  }
+  cards.push(...keptStored);
+
+  const deduped = mergeSameDayDuplicateRows(cards);
+  cards.length = 0;
+  cards.push(...deduped);
 
   cards.sort((a, b) => {
     const at = a.demoDate ? new Date(a.demoDate).getTime() : 0;
@@ -257,6 +315,7 @@ export async function getReschedulesPayload(now = new Date()): Promise<Reschedul
   for (const s of items) {
     if (isNonDemoMeetingText(s.prospectName)) continue;
     const card = toCard(null, s, s.groupId ? (conversations.get(s.groupId) ?? null) : null, now);
+    card.prospectName = displayProspectName(card.prospectName, card.prospectName, card.prospectEmail);
     if (s.rebookedAt) {
       rebooked.push({
         ...card,

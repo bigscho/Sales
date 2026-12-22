@@ -18,6 +18,10 @@
 const MISSIVE_BASE = "https://public.missiveapp.com/v1";
 const RETRY_BUDGET_MS = 3000;
 const MAX_RETRIES = 2;
+const REQUEST_TIMEOUT_MS = 4000;
+const DISCOVER_BUDGET_MS = 8000;
+const DISCOVER_CONCURRENCY = 5;
+const DISCOVER_MAX_PAGES = 20;
 
 type EnvLike = { [key: string]: string | undefined };
 type FetchLike = typeof fetch;
@@ -56,8 +60,11 @@ async function missiveFetch(
   let lastErr: unknown = null;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
+      const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+      const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
       const res = await fetchImpl(`${MISSIVE_BASE}${path}`, {
         ...init,
+        signal,
         headers: { ...headers(env), ...(init.headers || {}) },
       });
       if (res.status !== 429 && res.status < 500) return res;
@@ -339,45 +346,192 @@ export function messagesBelongToGroup(
   return false;
 }
 
+interface ConversationAuthor {
+  name?: string | null;
+  address?: string | null;
+}
+
 interface ConversationSummary {
   id: string;
   last_activity_at?: number;
+  subject?: string | null;
+  latest_message_subject?: string | null;
+  authors?: ConversationAuthor[] | null;
+}
+
+export interface DiscoverConversationOptions {
+  budgetMs?: number;
+  maxPages?: number;
+  concurrency?: number;
+}
+
+/** Conversation list metadata already names this SendBlue group. */
+export function conversationMetadataMatchesGroup(
+  conv: Pick<ConversationSummary, "subject" | "latest_message_subject">,
+  groupId: string
+): boolean {
+  const hay = `${conv.subject || ""} ${conv.latest_message_subject || ""}`;
+  return hay.includes(`sb-group:${groupId}`);
+}
+
+function authorLooksLikeEmail(address: string | null | undefined): boolean {
+  return !!address && address.includes("@");
 }
 
 /**
- * Bounded scan for the conversation holding a group's messages: pages of 50 via
- * `until`, max 5 pages, bounded to the last 14 days. Used by the sidebar "Find
- * chat" button and opportunistically by the 10-min cron — never in webhooks.
+ * Custom-channel SendBlue threads rarely have email authors. Skip obvious
+ * email conversations so discovery does not fetch hundreds of unrelated
+ * message lists. Missing author data stays a candidate.
+ */
+export function conversationLooksLikeSendblue(conv: ConversationSummary): boolean {
+  const authors = Array.isArray(conv.authors) ? conv.authors : [];
+  if (authors.length === 0) return true;
+  if (authors.some((a) => authorLooksLikeEmail(a.address))) return false;
+  return true;
+}
+
+async function mapPool<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+async function listConversationPage(
+  until: number | undefined,
+  env: EnvLike,
+  fetchImpl: FetchLike
+): Promise<ConversationSummary[] | null> {
+  const params = new URLSearchParams({ all: "true", limit: "50" });
+  if (env.MISSIVE_ORGANIZATION_ID) params.set("organization", env.MISSIVE_ORGANIZATION_ID);
+  if (until) params.set("until", String(until));
+  const res = await missiveFetch(`/conversations?${params}`, { method: "GET" }, env, fetchImpl);
+  if (!res.ok) return null;
+  const data = (await res.json().catch(() => null)) as {
+    conversations?: Array<ConversationSummary & { authors?: unknown }>;
+  } | null;
+  const conversations = Array.isArray(data?.conversations) ? data!.conversations! : [];
+  return conversations.map((conv) => ({
+    id: conv.id,
+    last_activity_at: conv.last_activity_at,
+    subject: typeof conv.subject === "string" ? conv.subject : null,
+    latest_message_subject:
+      typeof conv.latest_message_subject === "string" ? conv.latest_message_subject : null,
+    authors: Array.isArray(conv.authors)
+      ? conv.authors.map((a) => ({
+          name: typeof (a as ConversationAuthor)?.name === "string" ? (a as ConversationAuthor).name : null,
+          address:
+            typeof (a as ConversationAuthor)?.address === "string"
+              ? (a as ConversationAuthor).address
+              : null,
+        }))
+      : null,
+  }));
+}
+
+/**
+ * Scan for the conversation holding a group's messages. Checks list metadata
+ * (`subject` / `sb-group:` references) before fetching messages, parallelizes
+ * message lookups, and stops at a time budget so Open Chat cannot hang.
  */
 export async function discoverConversationForGroup(
   groupId: string,
   knownHandles: Set<string>,
   env: EnvLike = process.env,
   fetchImpl: FetchLike = fetch,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  opts: DiscoverConversationOptions = {}
 ): Promise<string | null> {
+  const found = await discoverConversationsForGroups(
+    [{ groupId, handles: knownHandles }],
+    env,
+    fetchImpl,
+    nowMs,
+    opts
+  );
+  return found.get(groupId) ?? null;
+}
+
+/** One conversation-list walk that can link several unmapped SendBlue groups. */
+export async function discoverConversationsForGroups(
+  groups: Array<{ groupId: string; handles: Set<string> }>,
+  env: EnvLike = process.env,
+  fetchImpl: FetchLike = fetch,
+  nowMs: number = Date.now(),
+  opts: DiscoverConversationOptions = {}
+): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  if (groups.length === 0) return found;
+  const budgetMs = opts.budgetMs ?? DISCOVER_BUDGET_MS;
+  const maxPages = opts.maxPages ?? DISCOVER_MAX_PAGES;
+  const concurrency = opts.concurrency ?? DISCOVER_CONCURRENCY;
+  const deadline = Date.now() + budgetMs;
   const cutoff = Math.floor(nowMs / 1000) - 14 * 24 * 60 * 60;
+  const pending = new Map(groups.map((g) => [g.groupId, g.handles]));
   let until: number | undefined;
-  for (let page = 0; page < 5; page++) {
-    const params = new URLSearchParams({ all: "true", limit: "50" });
-    if (env.MISSIVE_ORGANIZATION_ID) params.set("organization", env.MISSIVE_ORGANIZATION_ID);
-    if (until) params.set("until", String(until));
-    const res = await missiveFetch(`/conversations?${params}`, { method: "GET" }, env, fetchImpl);
-    if (!res.ok) return null;
-    const data = (await res.json().catch(() => null)) as { conversations?: ConversationSummary[] } | null;
-    const conversations = Array.isArray(data?.conversations) ? data!.conversations! : [];
-    if (conversations.length === 0) return null;
-    for (const conv of conversations) {
-      if (!conv?.id) continue;
-      if (conv.last_activity_at && conv.last_activity_at < cutoff) return null;
-      const messages = await getConversationMessages(conv.id, env, fetchImpl);
-      if (messagesBelongToGroup(messages, groupId, knownHandles)) return conv.id;
+
+  for (let page = 0; page < maxPages && pending.size > 0; page++) {
+    if (Date.now() >= deadline) break;
+    let conversations: ConversationSummary[] | null;
+    try {
+      conversations = await listConversationPage(until, env, fetchImpl);
+    } catch {
+      break;
     }
+    if (!conversations || conversations.length === 0) break;
+
+    const inWindow = conversations.filter(
+      (conv) => conv?.id && !(conv.last_activity_at && conv.last_activity_at < cutoff)
+    );
+
+    for (const conv of inWindow) {
+      for (const groupId of [...pending.keys()]) {
+        if (conversationMetadataMatchesGroup(conv, groupId)) {
+          found.set(groupId, conv.id);
+          pending.delete(groupId);
+        }
+      }
+    }
+    if (pending.size === 0) break;
+
+    const candidates = inWindow.filter((conv) => conversationLooksLikeSendblue(conv));
+    for (let i = 0; i < candidates.length && pending.size > 0; i += concurrency) {
+      if (Date.now() >= deadline) break;
+      const batch = candidates.slice(i, i + concurrency);
+      const fetched = await mapPool(batch, concurrency, async (conv) => {
+        try {
+          const messages = await getConversationMessages(conv.id, env, fetchImpl);
+          return { conv, messages };
+        } catch {
+          return { conv, messages: [] as MissiveMessageSummary[] };
+        }
+      });
+      for (const { conv, messages } of fetched) {
+        for (const [groupId, handles] of [...pending.entries()]) {
+          if (messagesBelongToGroup(messages, groupId, handles)) {
+            found.set(groupId, conv.id);
+            pending.delete(groupId);
+          }
+        }
+      }
+    }
+
     const oldest = conversations[conversations.length - 1]?.last_activity_at;
-    if (!oldest || oldest < cutoff) return null;
+    if (!oldest || oldest < cutoff) break;
     until = oldest;
+    if (conversations.some((c) => c.last_activity_at && c.last_activity_at < cutoff)) break;
   }
-  return null;
+  return found;
 }
 
 export interface LabelUpdate {
