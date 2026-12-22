@@ -17,6 +17,7 @@ import {
   formatInboundSenderName,
   formatSendblueThreadTitle,
 } from "./thread-title";
+import { withMiaInboxParent } from "./missive-labels";
 
 /** Echo race window: SendBlue may echo our own send before the Missive webhook
  * stored the returned handle. Same group + same contentHash within this window
@@ -208,7 +209,9 @@ export async function processSendblueForMissive(
         : undefined,
       conversationId: conversation.missiveConversationId,
       conversationSubject,
-      addSharedLabels: conversation.missiveConversationId ? undefined : meta.labelIds,
+      addSharedLabels: conversation.missiveConversationId
+        ? undefined
+        : withMiaInboxParent(meta.labelIds),
     });
     if (!posted.ok) throw new Error(`missive_post_${posted.status}`);
   } catch (err) {

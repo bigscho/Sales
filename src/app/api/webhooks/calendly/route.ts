@@ -548,16 +548,19 @@ export async function POST(request: NextRequest) {
             source: "calendly",
             addedBy: "calendly_webhook",
           });
-          // Same-Day Reschedules label when the group's thread is mapped.
-          const label = process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
-          if (label && item.groupId) {
+          // Same-Day Reschedules + parent Demos when the group's thread is mapped.
+          const { sameDayRescheduleLabelIds } = await import(
+            "@/lib/demo-coordinator/missive-labels"
+          );
+          const labels = sameDayRescheduleLabelIds();
+          if (labels.length && item.groupId) {
             const conv = await prisma.missiveConversation.findUnique({
               where: { groupId: item.groupId },
             });
             if (conv?.missiveConversationId) {
               const { setConversationLabelsBatch } = await import("@/lib/missive");
               await setConversationLabelsBatch([
-                { id: conv.missiveConversationId, addSharedLabels: [label] },
+                { id: conv.missiveConversationId, addSharedLabels: labels },
               ]);
             }
           }

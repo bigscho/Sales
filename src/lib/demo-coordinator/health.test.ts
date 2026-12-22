@@ -13,6 +13,8 @@ function deps(over: Partial<HealthDeps> = {}): HealthDeps {
       MISSIVE_LABEL_TODAYS_DEMOS_ID: "l1",
       MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID: "l2",
       MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID: "l3",
+      MISSIVE_LABEL_MIA_INBOX_ID: "l-demos",
+      MISSIVE_LABEL_MIA_DEMO_EMAIL_ID: "l-email",
       MISSIVE_SIDEBAR_TOKEN: "x".repeat(40),
       SESSION_SECRET: "a-strong-real-secret",
       SENDBLUE_LIVE: "false",
@@ -45,6 +47,7 @@ test("report contains booleans/status strings only — never secret values", asy
     demoCoordinatorItem: true,
   });
   assert.equal((report.env as Record<string, boolean>).MISSIVE_API_TOKEN, true);
+  assert.equal((report.env as Record<string, boolean>).MISSIVE_LABEL_MIA_INBOX_ID, true);
   assert.equal((report.env as Record<string, boolean>).SENDBLUE_LIVE, false);
   assert.equal(report.lastCronRefreshAt, "2026-12-20T16:30:00.000Z");
 });
@@ -58,6 +61,7 @@ test("weak/missing config reads false", () => {
   assert.equal(report.MISSIVE_SIDEBAR_TOKEN_STRONG, false);
   assert.equal(report.MISSIVE_BRIDGE_ENABLED, false);
   assert.equal(report.MISSIVE_API_TOKEN, false);
+  assert.equal(report.MISSIVE_LABEL_MIA_INBOX_ID, false);
 });
 
 test("missing tables and failing probes surface as false/error", async () => {

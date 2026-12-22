@@ -28,6 +28,7 @@ import { updateConversationSubjects } from "@/lib/missive";
 import { groupLookupPhones, resolveTextThreadProspectName } from "./group-booking";
 import { preferProspectDisplayName } from "./prospect-name";
 import { prospectPhonesFromGroup } from "./team-phones";
+import { sameDayRescheduleLabelIds, withMiaInboxParent } from "./missive-labels";
 
 const HOOK_BUDGET_MS = 5000;
 
@@ -214,7 +215,13 @@ function prodDeps(): BridgeDeps {
             labelIds.push(process.env.MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID);
           }
         }
-        return { fromName: leadName, prospectPhone, closerName, subject, labelIds };
+        return {
+          fromName: leadName,
+          prospectPhone,
+          closerName,
+          subject,
+          labelIds: withMiaInboxParent(labelIds),
+        };
       } catch {
         return { fromName: null, prospectPhone: null, closerName: null, subject: null, labelIds: [] };
       }
@@ -242,9 +249,9 @@ function prodDeps(): BridgeDeps {
         source: "text",
         addedBy: "sendblue_inbound",
       });
-      const label = process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
-      if (conversationId && label) {
-        await setConversationLabelsBatch([{ id: conversationId, addSharedLabels: [label] }]);
+      const labels = sameDayRescheduleLabelIds();
+      if (conversationId && labels.length) {
+        await setConversationLabelsBatch([{ id: conversationId, addSharedLabels: labels }]);
       }
     },
   };

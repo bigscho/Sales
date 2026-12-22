@@ -10,6 +10,8 @@ import {
   fullNameAppearsInText,
   hitsCloserInbox,
   looksLikeHiringOrOps,
+  looksLikeColdFreelancePitch,
+  buildAiTriagePrompt,
   matchBookedProspect,
   namesMatch,
   parseAiTriageResponse,
@@ -432,8 +434,8 @@ test("looksLikeHiringOrOps catches contractor and digest subjects", () => {
 test("live mode labels matched demo mail and never closes rejected email", async () => {
   const calls: string[] = [];
   const mutations = {
-    label: async (id: string, labelId: string) => {
-      calls.push(`label:${id}:${labelId}`);
+    label: async (id: string, labelIds: string[]) => {
+      calls.push(`label:${id}:${labelIds.join(",")}`);
       return true;
     },
   };
@@ -472,11 +474,11 @@ test("live mode labels matched demo mail and never closes rejected email", async
 test("live rejected non-demo emails never trigger a Missive close or archive mutation", async () => {
   const missiveCalls: Array<{ method: string; body: string }> = [];
   const mutations = {
-    label: async (id: string, labelId: string) => {
+    label: async (id: string, labelIds: string[]) => {
       missiveCalls.push({
         method: "PATCH",
         body: JSON.stringify({
-          conversations: [{ id, add_shared_labels: [labelId] }],
+          conversations: [{ id, add_shared_labels: labelIds }],
         }),
       });
       return true;
@@ -541,8 +543,8 @@ test("SDR hiring, contract, and bank-details emails are rejected and not labeled
   const alimLookups = lookups({ findBookedProspects: async () => alimProspects });
   const calls: string[] = [];
   const mutations = {
-    label: async (id: string, labelId: string) => {
-      calls.push(`label:${id}:${labelId}`);
+    label: async (id: string, labelIds: string[]) => {
+      calls.push(`label:${id}:${labelIds.join(",")}`);
       return true;
     },
   };
@@ -967,4 +969,77 @@ test("partial payloads do not copy conversation.authors onto the sender", () => 
   assert.equal(parsed?.messageId, "m-partial");
   assert.equal(parsed?.fromEmail, null);
   assert.equal(parsed?.fromName, null);
+});
+
+test("cold freelance pitch offering a demo video is skipped as noise", async () => {
+  const pitch = mail({
+    fromEmail: "jameslee@freelancerportfolio.org",
+    fromName: "James Lee",
+    subject: "Retried campaign builds and paying twice for enrichment",
+    preview: "I put together a demo video of a Node/Kafka pipeline.",
+    body: "Happy to send a Loom video of the enrichment retry work.",
+  });
+  assert.equal(looksLikeColdFreelancePitch(pitch), true);
+
+  const d = await decideEmailFilter(pitch, lookups(), {
+    classifyUnknown: async () => true,
+  });
+  assert.equal(d.action, "skip_noise");
+  assert.equal(d.reason, "cold_freelance_pitch");
+  assert.equal(d.usedAi, undefined);
+
+  const prompt = buildAiTriagePrompt(pitch);
+  assert.match(prompt, /unsolicited freelance, developer, or agency cold pitch/);
+  assert.match(prompt, /demo video or Loom video/);
+});
+
+test("booked prospect match still routes even if the reply mentions a demo video", async () => {
+  const d = await decideEmailFilter(
+    mail({
+      fromEmail: "jane@example.com",
+      fromName: "Jane Doe",
+      subject: "Tomorrow's call",
+      preview: "Can you resend the demo video from last time?",
+    }),
+    lookups(),
+    { classifyUnknown: async () => false }
+  );
+  assert.equal(d.action, "route_to_mia");
+  assert.equal(d.reason, "booked_prospect_match");
+});
+
+test("live routing applies Demo Emails and parent Demos together", async () => {
+  const calls: string[][] = [];
+  const routed = await applyEmailFilterMutations({
+    live: true,
+    decision: { action: "route_to_mia", reason: "booked_prospect_match" },
+    email: mail({ conversationId: "conv-demo", messageType: "email" }),
+    labelIds: ["label-mia-demo", "label-mia-inbox"],
+    mutations: {
+      label: async (_id, labelIds) => {
+        calls.push(labelIds);
+        return true;
+      },
+    },
+  });
+  assert.equal(routed.labeled, true);
+  assert.deepEqual(calls, [["label-mia-demo", "label-mia-inbox"]]);
+});
+
+test("live routing without parent Demos stays Demo Emails only", async () => {
+  const calls: string[][] = [];
+  const routed = await applyEmailFilterMutations({
+    live: true,
+    decision: { action: "route_to_mia", reason: "booked_prospect_match" },
+    email: mail({ conversationId: "conv-demo", messageType: "email" }),
+    labelId: "label-mia-demo",
+    mutations: {
+      label: async (_id, labelIds) => {
+        calls.push(labelIds);
+        return true;
+      },
+    },
+  });
+  assert.equal(routed.labeled, true);
+  assert.deepEqual(calls, [["label-mia-demo"]]);
 });

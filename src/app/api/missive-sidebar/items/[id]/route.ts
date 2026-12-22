@@ -20,6 +20,7 @@ import {
 } from "@/lib/demo-coordinator/coordinator-items";
 import { canApplyConfirmStatusPatch } from "@/lib/demo-coordinator/confirm-status";
 import { setConversationLabelsBatch } from "@/lib/missive";
+import { sameDayRescheduleLabelIds } from "@/lib/demo-coordinator/missive-labels";
 
 export const dynamic = "force-dynamic";
 
@@ -45,15 +46,27 @@ interface PatchBody {
 }
 
 async function syncSameDayLabel(groupId: string | null, add: boolean): Promise<void> {
-  const label = process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
-  if (!label || !groupId) return;
+  const sameDay = process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
+  if (!sameDay || !groupId) return;
   try {
     const conv = await prisma.missiveConversation.findUnique({ where: { groupId } });
     if (!conv?.missiveConversationId) return;
+    if (add) {
+      await setConversationLabelsBatch([
+        {
+          id: conv.missiveConversationId,
+          addSharedLabels: sameDayRescheduleLabelIds(),
+        },
+      ]);
+      return;
+    }
+    // Rebooked: drop Same-Day only. Parent Demos stays until refresh sees that
+    // none of Today's Demos / Tomorrow's Confirms / Same-Day still apply.
+    // Never remove Demo Emails.
     await setConversationLabelsBatch([
       {
         id: conv.missiveConversationId,
-        ...(add ? { addSharedLabels: [label] } : { removeSharedLabels: [label] }),
+        removeSharedLabels: [sameDay],
       },
     ]);
   } catch (err) {
