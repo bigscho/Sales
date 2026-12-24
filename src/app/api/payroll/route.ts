@@ -3,6 +3,8 @@ import { prisma } from "@/lib/db";
 import { generatePayroll } from "@/lib/payroll";
 import { rejectBot } from "@/lib/botid";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
   const botBlock = await rejectBot();
   if (botBlock) return botBlock;

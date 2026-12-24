@@ -3,6 +3,8 @@ import { prisma } from "@/lib/db";
 import { getWeekRange } from "@/lib/utils";
 import { rejectBot } from "@/lib/botid";
 
+export const dynamic = "force-dynamic";
+
 export async function GET() {
   const botBlock = await rejectBot();
   if (botBlock) return botBlock;
