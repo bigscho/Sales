@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getWeekRange } from "@/lib/utils";
+import { rejectBot } from "@/lib/botid";
 
 export async function GET() {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   // Ensure current week exists
   const { start, end } = getWeekRange(new Date());
   await prisma.week.upsert({
@@ -20,6 +23,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { weekId, action } = body;
 

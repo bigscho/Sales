@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { rejectBot } from "@/lib/botid";
 
 export async function GET(req: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const { searchParams } = new URL(req.url);
   const month = searchParams.get("month") ? parseInt(searchParams.get("month")!) : undefined;
   const year = searchParams.get("year") ? parseInt(searchParams.get("year")!) : undefined;

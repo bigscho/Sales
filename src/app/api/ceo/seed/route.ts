@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { rejectBot } from "@/lib/botid";
 
 const CATEGORIES = [
   { name: "Email Infrastructure", type: "business", sortOrder: 1 },
@@ -86,6 +87,8 @@ const MERCHANT_MAPPINGS: Array<{ pattern: string; classification: string; catego
 ];
 
 export async function POST() {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   let categoriesCreated = 0;
   let mappingsCreated = 0;
 

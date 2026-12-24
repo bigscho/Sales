@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getWeekRange } from "@/lib/utils";
+import { rejectBot } from "@/lib/botid";
 
 export async function POST() {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   // Seed team members
   const members = [
     { id: "setter-ming", name: "Ming", role: "setter", tier: 2 },

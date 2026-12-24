@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { learnMapping } from "@/lib/categorization";
+import { rejectBot } from "@/lib/botid";
 
 export async function PATCH(req: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await req.json();
   const { transactionId, transactionIds, classification, categoryId, notes } = body;
 

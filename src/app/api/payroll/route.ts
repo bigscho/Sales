@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { generatePayroll } from "@/lib/payroll";
+import { rejectBot } from "@/lib/botid";
 
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const weekId = request.nextUrl.searchParams.get("weekId");
   if (!weekId) {
     return NextResponse.json({ error: "weekId required" }, { status: 400 });
@@ -23,6 +26,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { weekId, action } = body;
 

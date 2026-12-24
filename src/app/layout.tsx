@@ -1,9 +1,27 @@
 import type { Metadata } from "next";
+import { BotIdClient } from "botid/client";
 import { Sidebar } from "@/components/sidebar";
 import { WeekSelector } from "@/components/week-selector";
 import { SyncButton } from "@/components/sync-button";
 import { Suspense } from "react";
 import "./globals.css";
+
+const protectedRoutes = [
+  { path: "/api/ceo/*", method: "*" },
+  { path: "/api/payroll", method: "*" },
+  { path: "/api/team", method: "*" },
+  { path: "/api/deals", method: "*" },
+  { path: "/api/demos", method: "*" },
+  { path: "/api/demos/lock", method: "*" },
+  { path: "/api/expenses", method: "*" },
+  { path: "/api/kpis", method: "GET" },
+  { path: "/api/weeks", method: "*" },
+  { path: "/api/settings", method: "*" },
+  { path: "/api/sync", method: "POST" },
+  { path: "/api/reconcile", method: "POST" },
+  { path: "/api/import", method: "POST" },
+  { path: "/api/seed", method: "POST" },
+];
 
 export const metadata: Metadata = {
   title: "Grassfed Sales Tracker",
@@ -17,6 +35,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
+      <head>
+        <BotIdClient protect={protectedRoutes} />
+      </head>
       <body className="antialiased">
         <div className="flex min-h-screen">
           <Sidebar />

@@ -1,8 +1,11 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getWeekRange } from "@/lib/utils";
+import { rejectBot } from "@/lib/botid";
 
 export async function POST() {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const results: Record<string, { status: string; records?: number; error?: string }> = {};
 
   // Ensure current week + last 3 weeks exist

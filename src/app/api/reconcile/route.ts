@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { autoDetectShows, matchPaymentToDemo } from "@/lib/matching";
+import { rejectBot } from "@/lib/botid";
 
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { weekId, action } = body;
 
