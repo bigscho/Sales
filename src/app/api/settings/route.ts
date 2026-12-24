@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { rejectBot } from "@/lib/botid";
+
+export const dynamic = "force-dynamic";
 
 export async function GET() {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const syncLogs = await prisma.syncLog.findMany({
     orderBy: { startedAt: "desc" },
     take: 20,
@@ -15,6 +20,8 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
 
   if (body.action === "add_category") {

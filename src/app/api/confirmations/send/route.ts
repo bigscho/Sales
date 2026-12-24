@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { buildT1Worklist, buildDayOfWorklist } from "@/lib/confirmations/worklist";
 import { sendConfirmation, type SendOutcome } from "@/lib/confirmations/send";
 import { getSession } from "@/lib/auth";
+import { rejectBot } from "@/lib/botid";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -12,6 +13,8 @@ export const maxDuration = 300;
 // Rows are re-derived server-side at send time — the client can't send to a
 // booking that's no longer sendable (rescheduled/cancelled since page load).
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const session = await getSession();
   if (!session) {
     return NextResponse.json({ error: "Not authenticated" }, { status: 401 });

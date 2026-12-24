@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { rejectBot } from "@/lib/botid";
 
 // Re-enrich payments that have missing customer info
 // Looks up customer name/email and subscription status from Stripe
 export async function POST(req: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await req.json();
   const { month, year, dryRun = false } = body;
 

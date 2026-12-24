@@ -1,15 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { createSession, getSession, SESSION_COOKIE } from "@/lib/auth";
+import { rejectBot } from "@/lib/botid";
 
 // GET /api/auth — return current session (or null)
+export const dynamic = "force-dynamic";
+
 export async function GET() {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const session = await getSession();
   return NextResponse.json({ session });
 }
 
 // POST /api/auth — login with name + pin
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { action } = body;
 

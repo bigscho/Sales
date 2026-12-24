@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getSession } from "@/lib/auth";
+import { rejectBot } from "@/lib/botid";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const weekId = request.nextUrl.searchParams.get("weekId");
   if (!weekId) {
     return NextResponse.json({ error: "weekId required" }, { status: 400 });
@@ -17,6 +22,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   // Locking a payroll day is admin-only — locks freeze the official daily stats
   const session = await getSession();
   if (session && !session.isAdmin) {
@@ -135,6 +142,8 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const session = await getSession();
   if (session && !session.isAdmin) {
     return NextResponse.json({ error: "Admin only" }, { status: 403 });

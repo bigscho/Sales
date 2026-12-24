@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { computeShowRate } from "@/lib/utils";
+import { rejectBot } from "@/lib/botid";
 
 // GET: Load full verification overview for a week (CEO view)
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const weekId = request.nextUrl.searchParams.get("weekId");
   if (!weekId) {
     return NextResponse.json({ error: "weekId required" }, { status: 400 });
@@ -115,6 +120,8 @@ export async function GET(request: NextRequest) {
 
 // POST: CEO actions — resolve flags, lock week
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { action } = body;
 

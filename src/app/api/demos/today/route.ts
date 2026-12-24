@@ -1,11 +1,14 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { newBookingActivityWhere } from "@/lib/booking-activity";
+import { rejectBot } from "@/lib/botid";
 
 export const dynamic = "force-dynamic";
 
 // Returns all bookings created today (ET), regardless of which week the demo is in
 export async function GET() {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   // Get today's boundaries in ET
   const etFormatter = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York",

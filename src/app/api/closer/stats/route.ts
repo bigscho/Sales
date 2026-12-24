@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { getWeekRange, computeShowRate } from "@/lib/utils";
+import { rejectBot } from "@/lib/botid";
 import {
   CLOSER_COMP,
   computeCloserCommission,
@@ -40,7 +41,11 @@ async function closerPerformance(closerId: string, start: Date, end: Date) {
 // fed close rate, cash split, commission, projected base — everything the closer
 // needs to reconcile their own pay against the contract. Closers see their own
 // stats; admins can pass ?closerId= to see anyone's.
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const session = await getSession();
   if (!session) {
     return NextResponse.json({ error: "Not authenticated" }, { status: 401 });

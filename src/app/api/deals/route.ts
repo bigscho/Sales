@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getSession } from "@/lib/auth";
+import { rejectBot } from "@/lib/botid";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const weekId = request.nextUrl.searchParams.get("weekId");
   if (!weekId) {
     return NextResponse.json({ error: "weekId required" }, { status: 400 });
@@ -35,6 +40,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const {
     weekId, demoId, closerId, prospectName, prospectEmail,
@@ -75,6 +82,8 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { dealId, ...updateData } = body;
 

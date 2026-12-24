@@ -1,8 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { rejectBot } from "@/lib/botid";
 
 // GET: Load setter's demos + verification state for a given week
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const weekId = request.nextUrl.searchParams.get("weekId");
   const setterId = request.nextUrl.searchParams.get("setter");
   if (!weekId || !setterId) {
@@ -98,6 +103,8 @@ export async function GET(request: NextRequest) {
 
 // POST: Submit confirmation and/or flags
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { weekId, setterId, flags } = body as {
     weekId: string;

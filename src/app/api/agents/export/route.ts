@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { rejectBot } from "@/lib/botid";
 
 const MAX_EXPORT = 30_000;
 
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const params = request.nextUrl.searchParams;
   const limit = Math.min(parseInt(params.get("limit") || String(MAX_EXPORT)), MAX_EXPORT);
   const search = params.get("search");

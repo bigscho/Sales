@@ -1,9 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { rejectBot } from "@/lib/botid";
 
 // POST: Bulk import agents from parsed CSV data
 // Accepts JSON array of agent objects, upserts by email
+export const dynamic = "force-dynamic";
+
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { agents, batchName } = body;
 
@@ -98,6 +103,8 @@ export async function POST(request: NextRequest) {
 
 // GET: List past imports
 export async function GET() {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const batches = await prisma.agent.groupBy({
     by: ["importBatch"],
     _count: true,

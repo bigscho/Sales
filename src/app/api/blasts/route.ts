@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { spendCredits } from "@/lib/credits";
 import { processBlast } from "@/lib/ghl";
 import { jwtVerify } from "jose";
+import { rejectBot } from "@/lib/botid";
 
 const SECRET = new TextEncoder().encode(process.env.SESSION_SECRET || "grassfed-sales-default-secret-change-me");
 
@@ -18,7 +19,11 @@ async function getSession(request: NextRequest) {
 }
 
 // GET /api/blasts?setterId=X&page=1
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const session = await getSession(request);
   if (!session) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
 
@@ -57,6 +62,8 @@ export async function GET(request: NextRequest) {
 
 // POST /api/blasts — create a new text blast
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const session = await getSession(request);
   if (!session) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
 

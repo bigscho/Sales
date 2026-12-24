@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
+import { rejectBot } from "@/lib/botid";
 
 // Quick debug endpoint to see raw Stripe subscription data
+export const dynamic = "force-dynamic";
+
 export async function GET() {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   if (!process.env.STRIPE_SECRET_KEY) {
     return NextResponse.json({ error: "STRIPE_SECRET_KEY not set" }, { status: 400 });
   }

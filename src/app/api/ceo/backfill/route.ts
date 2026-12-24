@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getWeekRange } from "@/lib/utils";
+import { rejectBot } from "@/lib/botid";
 
 // Backfill Stripe payments for a specific date range
 // Usage: POST /api/ceo/backfill { "startDate": "2026-03-01", "endDate": "2026-03-03" }
 // Optionally: { "dryRun": true } to preview without creating records
 export async function POST(req: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await req.json();
   const { startDate, endDate, dryRun = false } = body;
 

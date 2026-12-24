@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getSession } from "@/lib/auth";
+import { rejectBot } from "@/lib/botid";
 
 export async function PATCH(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { paymentId, revenueTypeOverride, customerStatusOverride, upfrontOverride, matchToDemoId, organicCloserId, customerName, customerEmail, matchStatus } = body;
 

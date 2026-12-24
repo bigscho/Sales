@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { buildUnmappedSeats, loadTrellusRoster, parseUnmappedResourceIds } from "@/lib/trellus-roster";
+import { rejectBot } from "@/lib/botid";
 
 function isUniqueViolation(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && (error as { code: string }).code === "P2002";
@@ -16,7 +17,11 @@ function readTrellusUserId(value: unknown): { ok: true; value: string | null } |
   return { ok: true, value: id };
 }
 
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const members = await prisma.teamMember.findMany({
     orderBy: [{ role: "asc" }, { name: "asc" }],
   });
@@ -59,6 +64,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { name, role, tier, slackUserId, excludeFromLeaderboard, trellusUserId } = body;
   const trellus = readTrellusUserId(trellusUserId);
@@ -85,6 +92,8 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { id, ...updateData } = body;
 

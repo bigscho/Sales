@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { rejectBot } from "@/lib/botid";
+
+export const dynamic = "force-dynamic";
 
 export async function GET() {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const now = new Date();
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
@@ -112,6 +117,8 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await req.json();
   const { type, clientName, mrrAmountCents, effectiveDate, stripeSubscriptionId, notes } = body;
 

@@ -5,6 +5,7 @@ import { getWeekRange, computeShowRate } from "@/lib/utils";
 import { loadDealMeta, isCommissionable, commissionExclusionReason } from "@/lib/payroll";
 import { newBookingActivityWhere } from "@/lib/booking-activity";
 import { buildCloserBoard, UNASSIGNED_CLOSER_ID, UNASSIGNED_CLOSER_LABEL } from "@/lib/unassigned-closer";
+import { rejectBot } from "@/lib/botid";
 
 // ET calendar day (YYYY-MM-DD) an instant falls on — used to translate the
 // board's datetime range into SetterDialDay's date keys (ET-day convention,
@@ -40,7 +41,11 @@ const LEAD_TIME_BUCKETS = [
   { label: "7d+", min: 7, max: Infinity },
 ];
 
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const weekId = request.nextUrl.searchParams.get("weekId");
   const dimension = (request.nextUrl.searchParams.get("dimension") as TimeDimension) || "weekly";
 

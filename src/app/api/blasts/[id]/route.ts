@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { jwtVerify } from "jose";
+import { rejectBot } from "@/lib/botid";
 
 const SECRET = new TextEncoder().encode(process.env.SESSION_SECRET || "grassfed-sales-default-secret-change-me");
 
@@ -16,7 +17,11 @@ async function getSession(request: NextRequest) {
 }
 
 // GET /api/blasts/[id] — blast detail with push results
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const session = await getSession(request);
   if (!session) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
 

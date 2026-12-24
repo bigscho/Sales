@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getWeekRange } from "@/lib/utils";
+import { rejectBot } from "@/lib/botid";
 
 // Diagnostic endpoint: look up a booking by name or email
 // GET /api/admin/lookup?name=andrea
@@ -8,7 +9,11 @@ import { getWeekRange } from "@/lib/utils";
 // GET /api/admin/lookup?name=andrea&fix=true             → resets cancelled/no_show → pending
 // GET /api/admin/lookup?name=andrea&fix=true&date=2026-04-02T20:00:00.000Z → also moves demoDate
 
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const { searchParams } = new URL(request.url);
   const name = searchParams.get("name");
   const email = searchParams.get("email");

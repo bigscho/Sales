@@ -5,8 +5,11 @@ import {
   parseCSVToLeads,
 } from "@/lib/smartlead";
 import { prisma } from "@/lib/db";
+import { rejectBot } from "@/lib/botid";
 
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   try {
     const formData = await request.formData();
     const file = formData.get("file") as File | null;

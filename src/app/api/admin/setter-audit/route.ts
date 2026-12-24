@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { normalizeBookedByName, resolveSetterAlias, setterNameForAutoCreate } from "@/lib/setter-aliases";
 import { loadSetterCandidates, resolveBookedByAttribution } from "@/lib/setter-match";
+import { rejectBot } from "@/lib/botid";
 
 // Diagnostic + backfill endpoint for setter attribution mismatches.
 //
@@ -143,7 +144,11 @@ async function applyFixes(rows: MismatchRow[]): Promise<{ fixed: number; skipped
   return { fixed, skipped };
 }
 
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const { searchParams } = new URL(request.url);
   const sinceParam = searchParams.get("since");
   const limit = parseInt(searchParams.get("limit") || "100", 10);
@@ -159,6 +164,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json().catch(() => ({}));
   const { bookingIds, applyAll, since: sinceParam, limit } = body;
 

@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { rejectBot } from "@/lib/botid";
 
 // Delete transactions by source and month
 // Usage: POST /api/ceo/transactions/clear { source: "amex", month: 3, year: 2026 }
 export async function POST(req: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await req.json();
   const { source, month, year } = body;
 

@@ -2,8 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getSession } from "@/lib/auth";
 import { CLOSER_SOURCE_MANUAL } from "@/lib/closer-from-transcript";
+import { rejectBot } from "@/lib/botid";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const weekId = request.nextUrl.searchParams.get("weekId");
   const setterId = request.nextUrl.searchParams.get("setter");
   if (!weekId) {
@@ -27,6 +32,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { demoId, status, closerId, setterId, notes, leadSource } = body;
   const session = await getSession();
@@ -213,6 +220,8 @@ export async function PATCH(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { action } = body;
 
@@ -315,6 +324,8 @@ export async function POST(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   // Deleting demos is an admin-only operation — company records are the
   // authoritative comp source (contract §4.11), so closers can't remove rows.
   const session = await getSession();

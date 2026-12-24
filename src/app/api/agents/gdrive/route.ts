@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getGoogleAccessToken } from "@/lib/google-auth";
 import * as XLSX from "xlsx";
+import { rejectBot } from "@/lib/botid";
 
 // Vercel Pro allows up to 300s for serverless functions
 export const maxDuration = 300;
@@ -17,7 +18,11 @@ interface DriveFile {
 }
 
 // GET: List all files in the Raw States folder (for verification)
+export const dynamic = "force-dynamic";
+
 export async function GET() {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   try {
     const { clientEmail, privateKey } = getCredentials();
     const accessToken = await getGoogleAccessToken(clientEmail, privateKey, DRIVE_SCOPES);
@@ -85,6 +90,8 @@ export async function GET() {
 //           { batch: 1 } for batch 1 of 6 (8 files per batch)
 //           {} for all files (may timeout)
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   try {
   const body = await request.json().catch(() => ({}));
 

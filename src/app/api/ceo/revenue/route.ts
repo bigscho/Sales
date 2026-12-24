@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { rejectBot } from "@/lib/botid";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const { searchParams } = new URL(req.url);
   const view = searchParams.get("view") || "monthly"; // weekly | monthly | mtd
   const month = parseInt(searchParams.get("month") || String(new Date().getMonth() + 1));

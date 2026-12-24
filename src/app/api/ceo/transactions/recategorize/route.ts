@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { categorizTransaction } from "@/lib/categorization";
+import { rejectBot } from "@/lib/botid";
 
 // Re-run auto-categorization on transactions that are needs_review
 // Usage: POST /api/ceo/transactions/recategorize { month: 3, year: 2026 }
 export async function POST(req: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await req.json();
   const { month, year, dryRun = false } = body;
 

@@ -1,8 +1,13 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { getWeekRange } from "@/lib/utils";
+import { rejectBot } from "@/lib/botid";
+
+export const dynamic = "force-dynamic";
 
 export async function GET() {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   // Ensure current week + 2 future weeks exist
   for (let i = -2; i <= 0; i++) {
     const d = new Date();
@@ -24,6 +29,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { weekId, action } = body;
 

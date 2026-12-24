@@ -1,10 +1,15 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { rejectBot } from "@/lib/botid";
 
 // On-demand financial audit. Compares Stripe vs the database and returns the
 // snapshot as JSON. It does not persist anything and it does not notify anyone.
 // The CEO dashboard reads payments and MRR from the database on its own.
+export const dynamic = "force-dynamic";
+
 export async function GET() {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   if (!process.env.STRIPE_SECRET_KEY) {
     return NextResponse.json({ error: "STRIPE_SECRET_KEY not set" }, { status: 400 });
   }

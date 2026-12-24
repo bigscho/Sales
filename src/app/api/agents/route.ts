@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { rejectBot } from "@/lib/botid";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const params = request.nextUrl.searchParams;
   const page = parseInt(params.get("page") || "1");
   const limit = Math.min(parseInt(params.get("limit") || "50"), 100);
@@ -82,6 +87,8 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { firstName, lastName, email, phone, state, city, zip, brokerage, totalTransactions, totalVolumeCents } = body;
 
@@ -107,6 +114,8 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await request.json();
   const { agentId, ...updates } = body;
 

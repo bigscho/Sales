@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { categorizTransaction } from "@/lib/categorization";
+import { rejectBot } from "@/lib/botid";
 
 // Amex CSV import endpoint
 // Actual Amex export format:
 // Date, Receipt, Description, Amount, Extended, Appears On Your Statement As,
 // Address, City/State, Zip Code, Country, Reference, Category
 export async function POST(req: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await req.json();
   const { csvData, dryRun = false } = body;
 

@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { rejectBot } from "@/lib/botid";
 
 // Sync refunds for a given month — applies refunds to existing payment records
 // Usage: POST /api/ceo/backfill/refunds { "month": 3, "year": 2026 }
 export async function POST(req: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const body = await req.json();
   const { month, year, dryRun = false } = body;
 

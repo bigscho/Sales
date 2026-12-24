@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { dealUpfrontCents } from "@/lib/cash";
 import { loadDealMeta, commissionExclusionReason } from "@/lib/payroll";
+import { rejectBot } from "@/lib/botid";
 
 // === Sales economics (admin-only via middleware allowlists) ===
 // LANDED basis everywhere (Colin, Aug 13: "shows new revenue THIS WEEK vs
@@ -77,7 +78,11 @@ async function landedCashByPeriod(periods: PeriodDef[]): Promise<number[]> {
   });
 }
 
+export const dynamic = "force-dynamic";
+
 export async function GET(request: NextRequest) {
+  const botBlock = await rejectBot();
+  if (botBlock) return botBlock;
   const params = request.nextUrl.searchParams;
 
   // === DEMO SEARCH (reconcile drawer): find a demo in ANY week to match a
