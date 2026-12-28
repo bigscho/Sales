@@ -38,6 +38,12 @@ const RYAN_OLD = setter({
   isActive: false,
   excludeFromLeaderboard: true,
 });
+const JETT = setter({ id: "setter-jett", name: "Jett" });
+const JETT_ELLIS_HIDDEN = setter({
+  id: "cmxxvsdpw0001l007xbqmenuz",
+  name: "Jett Ellis",
+  excludeFromLeaderboard: true,
+});
 
 test("aliases resolve Cal and Chris Card, any case, whole string only", () => {
   for (const typed of ["Cal", "CAL", "cal", "Cal M", "cal   m", "Cal McAuliffe"]) {
@@ -51,6 +57,12 @@ test("aliases resolve Cal and Chris Card, any case, whole string only", () => {
   assert.equal(resolveSetterAlias("sgt pepper"), "sgt pepper");
   assert.equal(resolveSetterAlias(null), null);
   assert.equal(isKnownSetterAlias("Jane Doe"), false);
+  for (const typed of ["Jett Ellis", "JETT ELLIS", "jett ellis", "  Jett   Ellis  "]) {
+    assert.equal(resolveSetterAlias(typed), "Jett");
+    assert.equal(isKnownSetterAlias(typed), true);
+  }
+  assert.equal(resolveSetterAlias("Jett"), "Jett");
+  assert.equal(isKnownSetterAlias("Jett"), false);
 });
 
 test("Cal beats the junk Calendly row no matter which row is listed first", () => {
@@ -98,7 +110,17 @@ test("known aliases are never auto-created; other names keep their typed text", 
   assert.equal(setterNameForAutoCreate("Cal"), null);
   assert.equal(setterNameForAutoCreate("Chris Carr"), null);
   assert.equal(setterNameForAutoCreate("CC"), null);
+  assert.equal(setterNameForAutoCreate("Jett Ellis"), null);
   assert.equal(setterNameForAutoCreate("  Jane Doe  "), "Jane Doe");
   assert.equal(setterNameForAutoCreate("   "), null);
   assert.equal(setterNameForAutoCreate(null), null);
+});
+
+test("Jett Ellis resolves to setter-jett even when a hidden duplicate row exists", () => {
+  for (const typed of ["Jett Ellis", "JETT ELLIS", "jett ellis", "  Jett   Ellis  "]) {
+    assert.equal(pickSetterForBookedBy(typed, [JETT_ELLIS_HIDDEN, JETT])?.id, JETT.id);
+    assert.equal(pickSetterForBookedBy(typed, [JETT, JETT_ELLIS_HIDDEN])?.id, JETT.id);
+  }
+  assert.equal(pickSetterForBookedBy("Jett", [JETT_ELLIS_HIDDEN, JETT])?.id, JETT.id);
+  assert.equal(pickSetterForBookedBy("Jett Ellis", [JETT_ELLIS_HIDDEN])?.id, undefined);
 });

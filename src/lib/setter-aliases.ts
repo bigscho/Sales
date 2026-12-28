@@ -39,6 +39,11 @@ const SETTER_ALIASES: Record<string, string> = {
   // that absorbed his first booking (2026-11-30). "kj" has no substring match.
   "kai jonson": "Kai Johnson",
   kj: "Kai Johnson",
+  // Jett Ellis — the roster name is "Jett". Typing the full name auto-created
+  // a junk excludeFromLeaderboard row (2026-12-21) that then won every later
+  // exact match, so his bookings never reached setter-jett. Alias first so
+  // that hidden duplicate cannot override the real row.
+  "jett ellis": "Jett",
 };
 
 export interface SetterCandidate {
