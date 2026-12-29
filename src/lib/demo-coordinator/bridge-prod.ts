@@ -17,7 +17,14 @@ import {
   type BridgeResult,
   type SendbluePayloadLike,
 } from "./sendblue-bridge";
-import { canonicalSourceKey } from "./keys";
+import { bookingPhoneFilters, canonicalSourceKey } from "./keys";
+import { catchUpMissedTexts, catchupSince, type CatchupMessage, type CatchupResult } from "./bridge-catchup";
+import { listMessages, SENDBLUE_LINE } from "@/lib/sendblue";
+import {
+  classifyInboundGroup,
+  internalGroupConfigFromEnv,
+  participantsToStore,
+} from "@/lib/confirmations/internal-group";
 import { etDateString, shiftYmd } from "./et-days";
 import { upsertRescheduleItem } from "./coordinator-items";
 import {
@@ -66,7 +73,7 @@ async function bookingForGroup(groupId: string) {
     booking = await prisma.booking.findFirst({
       where: {
         supersededAt: null,
-        OR: phones.map((ten) => ({ prospectPhone: { contains: ten } })),
+        OR: phones.flatMap(bookingPhoneFilters),
         demoDate: { gte: new Date(Date.now() - 14 * 24 * 60 * 60 * 1000) },
       },
       orderBy: { demoDate: "desc" },
@@ -280,6 +287,65 @@ export async function runSendblueBridgeHook(
     // Includes Prisma P2021 while the migration is unapplied — webhook unaffected.
     console.error("sendblue bridge hook error:", err instanceof Error ? err.message : "error");
     return { action: "hook_error" };
+  }
+}
+
+/** Cron entry: forward inbound texts the webhook missed. Never throws. */
+export async function runBridgeCatchup(now = new Date()): Promise<CatchupResult | null> {
+  const window = catchupSince(now);
+  if (!window || !missiveEnabled()) return null;
+  try {
+    const cfg = internalGroupConfigFromEnv();
+    if (cfg.error) return null; // cannot tell coaching chats apart; fail closed
+    return await catchUpMissedTexts(
+      {
+        now: () => now,
+        listMessages: async () => (await listMessages(window.maxMessages)) as CatchupMessage[],
+        async alreadyForwarded(handles) {
+          const rows = await prisma.missiveForwardedMessage.findMany({
+            where: { sendblueHandle: { in: handles } },
+            select: { sendblueHandle: true },
+          });
+          return new Set(rows.map((r) => r.sendblueHandle));
+        },
+        async ensureGroup(m) {
+          const groupId = m.group_id!;
+          const existing = await prisma.sendblueGroup.findUnique({ where: { groupId } });
+          const explicit = Array.isArray(m.participants) && m.participants.length > 0;
+          const participants = explicit ? m.participants! : [];
+          const match = classifyInboundGroup({
+            groupId,
+            participants,
+            participantsExplicit: explicit,
+            lineNumber: SENDBLUE_LINE,
+            groups: cfg.groups,
+            alreadyInternal: existing?.internal === true,
+            alreadyName: existing?.internalName,
+          });
+          if (match.internal) return true;
+          if (!existing) {
+            if (!explicit) return true; // unknown roster: leave it alone
+            const numbers = participantsToStore(participants, SENDBLUE_LINE);
+            await prisma.sendblueGroup.upsert({
+              where: { groupId },
+              update: {},
+              create: {
+                groupId,
+                participants: JSON.stringify(numbers),
+                prospectPhone: numbers[0] ?? null,
+                lastInboundAt: m.date_sent ? new Date(m.date_sent) : null,
+              },
+            });
+          }
+          return false;
+        },
+        bridge: prodDeps(),
+      },
+      { since: window.since }
+    );
+  } catch (err) {
+    console.error("sendblue bridge catch-up error:", err instanceof Error ? err.message : "error");
+    return null;
   }
 }
 

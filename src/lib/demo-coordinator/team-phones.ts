@@ -9,6 +9,7 @@ export const BUILTIN_GRASSFED_TEAM_PHONES = [
   "3146069133", // +13146069133
   "3137683591", // SendBlue AI Agent line +13137683591
   "7742758299", // closer line used by the email filter
+  "7742758987", // second closer line, in 1,000+ prospect groups
 ] as const;
 
 export interface TeamPhoneDirectory {

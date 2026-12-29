@@ -181,7 +181,7 @@ export async function listMessages(max = 500): Promise<SendblueMessage[]> {
   for (let offset = 0; offset < max; offset += 100) {
     const res = await fetch(
       `${BASE}/api/v2/messages?limit=100&offset=${offset}&order_direction=desc`,
-      { headers: authHeaders() }
+      { headers: authHeaders(), cache: "no-store" }
     );
     if (!res.ok) break;
     const data = await res.json().catch(() => null);

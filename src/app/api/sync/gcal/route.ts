@@ -749,6 +749,10 @@ async function syncCalendar(
       // happen. Future events always pass.
       if (eventStart.getTime() <= Date.now() && !isFreshEdit(event)) continue;
 
+      // A personal note that merely mentions "Calendly" is not a demo: no
+      // Calendly "Event Name" line, no guest, and no phone number.
+      if (!eventTypeName && !prospectEmail && !prospectPhone) continue;
+
       // A brand-new GCal event for a prospect whose previous demo no-showed or was
       // marked rescheduled = a real rebook event. The old row is frozen where it sits
       // (the no-show stays in its week) and a successor is created for the new meeting.

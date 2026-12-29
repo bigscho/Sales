@@ -80,6 +80,9 @@ let cachedOrgUri: string | null = null;
 async function calendlyGet(path: string, token: string): Promise<Record<string, unknown> | null> {
   const res = await fetch(`https://api.calendly.com${path}`, {
     headers: { Authorization: `Bearer ${token}` },
+    // Next 14 caches GET fetches even in force-dynamic route handlers, which
+    // kept showing moved demos at their old time.
+    cache: "no-store",
     signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`calendly_http_${res.status}`);
@@ -241,7 +244,11 @@ async function fetchGcalDemos(
       });
       const res = await fetch(
         `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(cal.email)}/events?${params}`,
-        { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS) }
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+          signal: AbortSignal.timeout(SOURCE_TIMEOUT_MS),
+        }
       );
       if (!res.ok) {
         failedCalendars.push(cal.email);
@@ -391,8 +398,24 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
   const items: LiveDemoDisplay[] = [];
   const matchedBookingIds = new Set<string>();
 
+  // A calendar event whose live booking sits on another day is mid-move; do
+  // not mint an orphan card for it here.
+  const knownIds = new Set(bookings.map((b) => b.googleEventId).filter(Boolean));
+  const strayIds = merged.map((m) => m.gcalEventId).filter((id): id is string => !!id && !knownIds.has(id));
+  const movedAway = new Set(
+    strayIds.length
+      ? (
+          await prisma.booking.findMany({
+            where: { googleEventId: { in: strayIds }, supersededAt: null, demoDate: { gte: endUtc } },
+            select: { googleEventId: true },
+          })
+        ).map((b) => b.googleEventId)
+      : []
+  );
+
   for (const m of merged) {
     const { live, superseded } = matchBooking(m, bookings);
+    if (!live && !superseded && !m.calendlyEventUuid && m.gcalEventId && movedAway.has(m.gcalEventId)) continue;
     if (live) matchedBookingIds.add(live.id);
     const booking = live ?? superseded;
     if (
@@ -469,6 +492,8 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
   for (const b of bookings) {
     if (b.supersededAt || matchedBookingIds.has(b.id)) continue;
     if (!b.demo || b.demo.status !== "pending") continue;
+    // No guest and no phone: a calendar note, not a prospect.
+    if (!b.prospectEmail && !b.prospectPhone) continue;
     if (
       isNonDemoMeetingText(b.prospectName) ||
       !keepDbOnlyDemo({
