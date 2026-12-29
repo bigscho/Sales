@@ -8,7 +8,7 @@ import {
   postCustomChannelMessage,
   updateConversationSubjects,
 } from "@/lib/missive";
-import { normalizePhone10 } from "./keys";
+import { bookingPhoneFilters, normalizePhone10 } from "./keys";
 import {
   resolveOpenChat,
   resolveSidebarGroupLookup,
@@ -25,7 +25,7 @@ async function bookingFromPhones(phones: string[]) {
   return prisma.booking.findFirst({
     where: {
       supersededAt: null,
-      OR: phones.map((ten) => ({ prospectPhone: { contains: ten } })),
+      OR: phones.flatMap(bookingPhoneFilters),
     },
     orderBy: { demoDate: "desc" },
     select: {

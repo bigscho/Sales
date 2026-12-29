@@ -41,6 +41,17 @@ export function normalizePhone10(p: string | number | null | undefined): string 
   return digits.length >= 10 ? digits.slice(-10) : null;
 }
 
+/**
+ * Prisma filters for a phone stored in any common format. Bookings keep
+ * Calendly's "+1 555-555-5555", so a bare 10-digit contains never matches.
+ */
+export function bookingPhoneFilters(ten: string): Array<{ prospectPhone: { contains: string } }> {
+  const [a, b, c] = [ten.slice(0, 3), ten.slice(3, 6), ten.slice(6)];
+  return [ten, [a, b, c].join("-"), "(" + a + ") " + b + "-" + c, [a, b, c].join("."), [a, b, c].join(" ")].map(
+    (contains) => ({ prospectPhone: { contains } })
+  );
+}
+
 /** Trimmed, lowercased email — or null for blanks and non-emails. */
 export function normalizeEmailLower(email: string | null | undefined): string | null {
   if (!email) return null;

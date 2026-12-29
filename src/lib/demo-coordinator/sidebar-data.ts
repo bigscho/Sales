@@ -7,7 +7,7 @@ import { etDateString, isValidYmd, resolveNextDemoDay, shiftYmd } from "./et-day
 import { normalizeCallLog, type CallLogEntry } from "./call-log";
 import { listLiveDemos, demoDaysAhead, type LiveDemoDisplay } from "./live-sync";
 import { upsertConfirmItems } from "./coordinator-items";
-import { normalizePhone10 } from "./keys";
+import { bookingPhoneFilters, normalizePhone10 } from "./keys";
 import {
   displayProspectName,
   dropMovedStoredRows,
@@ -241,13 +241,15 @@ export async function getDemosPayload(
         })
       : [];
     const bookingDayById = new Map(movedBookings.map((b) => [b.id, etDateString(b.demoDate)]));
+    // A booking deleted from /demos leaves its stored card behind; hide it.
+    keptStored = storedOnly.filter((c) => !c.bookingId || bookingDayById.has(c.bookingId));
     const identityFilters: object[] = [];
     for (const card of storedOnly) {
       if (card.prospectEmail) {
         identityFilters.push({ prospectEmail: { equals: card.prospectEmail, mode: "insensitive" } });
       }
       const ten = normalizePhone10(card.prospectPhone);
-      if (ten) identityFilters.push({ prospectPhone: { contains: ten } });
+      if (ten) identityFilters.push(...bookingPhoneFilters(ten));
     }
     const movedIdentities: Array<{
       email: string | null;
@@ -272,7 +274,7 @@ export async function getDemosPayload(
         });
       }
     }
-    keptStored = dropMovedStoredRows(storedOnly, {
+    keptStored = dropMovedStoredRows(keptStored, {
       listDateEt: ymd,
       bookingDayById,
       movedIdentities,
