@@ -4,6 +4,7 @@
 
 import { prisma } from "@/lib/db";
 import { htmlToPlainText } from "./text";
+import { hasPromoAddress } from "./promo-filter";
 import { normalizeEmailLower, normalizePhone10 } from "./keys";
 import {
   AI_TRIAGE_TIMEOUT_MS,
@@ -98,6 +99,11 @@ export function prodEmailFilterLookups(): EmailFilterLookups {
       }
       return null;
     },
+    async isPromoThread(conversationId) {
+      const messages = await getConversationMessages(conversationId);
+      return messages.some((m) => hasPromoAddress(m.recipients || []));
+    },
+
     async findBookedProspects(now) {
       const start = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
       const end = new Date(now.getTime() + 45 * 24 * 60 * 60 * 1000);

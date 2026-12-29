@@ -163,6 +163,8 @@ export interface MissiveMessageSummary {
   type?: string | null;
   external_id?: string | null;
   references?: string[] | null;
+  /** Every To/CC address on the message. */
+  recipients?: string[];
 }
 
 export interface MissiveAddressField {
@@ -320,7 +322,7 @@ export async function getConversationMessages(
     return [];
   }
   const data = (await res.json().catch(() => null)) as {
-    messages?: Array<MissiveMessageSummary & { type?: unknown }>;
+    messages?: Array<MissiveMessageSummary & { type?: unknown; to_fields?: unknown; cc_fields?: unknown }>;
   } | null;
   if (!Array.isArray(data?.messages)) return [];
   return data.messages.map((m) => ({
@@ -328,6 +330,9 @@ export async function getConversationMessages(
     type: typeof m.type === "string" ? m.type : null,
     external_id: m.external_id ?? null,
     references: m.references ?? null,
+    recipients: [...(normalizeAddressFields(m.to_fields) || []), ...(normalizeAddressFields(m.cc_fields) || [])]
+      .map((f) => f.address || "")
+      .filter(Boolean),
   }));
 }
 

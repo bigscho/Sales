@@ -8,6 +8,7 @@ import { normalizeEmailLower, normalizePhone10 } from "./keys";
 import { isNonDemoMeetingText } from "./live-demos";
 import { parseInternalGroups } from "@/lib/confirmations/internal-group";
 import { uniqueLabelIds } from "./missive-labels";
+import { isClearlyAboutDemo, isGhlSender, isPromoEmail } from "./promo-filter";
 
 export const CLOSER_INBOXES = [
   "colin@grsfd.co",
@@ -65,6 +66,8 @@ export interface EmailFilterLookups {
   findClientByEmail(email: string): Promise<ClientRecord | null>;
   findClientByName(name: string): Promise<ClientRecord | null>;
   findBookedProspects(now: Date): Promise<BookedProspect[]>;
+  /** True when an earlier message in this thread went to the promo address. */
+  isPromoThread?(conversationId: string): Promise<boolean>;
 }
 
 export interface EmailFilterDecision {
@@ -718,14 +721,52 @@ function calendarNoticeDecision(email: IncomingEmail): EmailFilterDecision | nul
   return null;
 }
 
+interface DecideOpts {
+  now?: Date;
+  env?: EmailFilterEnv;
+  classifyUnknown?: (email: IncomingEmail) => Promise<boolean | null>;
+}
+
+const PROMO_SKIP: EmailFilterDecision = { action: "skip_noise", reason: "promo_reply" };
+
+function looksLikePromoEmail(email: IncomingEmail): boolean {
+  return isPromoEmail({
+    addresses: [...email.toEmails, ...email.ccEmails, ...headerAddresses(email)],
+    subject: (email.subject || "") + "\n" + (email.conversationSubject || ""),
+    text: (email.preview || "") + "\n" + (email.body || ""),
+  });
+}
+
+/**
+ * Promo replies stay out of Demos even when the sender has a booking. The one
+ * exception is a booked prospect clearly writing about their own demo.
+ */
 export async function decideEmailFilter(
   email: IncomingEmail,
   lookups: EmailFilterLookups,
-  opts: {
-    now?: Date;
-    env?: EmailFilterEnv;
-    classifyUnknown?: (email: IncomingEmail) => Promise<boolean | null>;
-  } = {}
+  opts: DecideOpts = {}
+): Promise<EmailFilterDecision> {
+  const decision = await decideBase(email, lookups, opts);
+  if (decision.action !== "route_to_mia" || isCalendarOrCalendlySender(email)) return decision;
+  if (isClearlyAboutDemo(email.body || email.preview)) return decision;
+  // Later replies in a promo thread may drop the promo address and quoted copy.
+  if (email.conversationId && email.references?.length && lookups.isPromoThread) {
+    try {
+      if (await lookups.isPromoThread(email.conversationId)) return PROMO_SKIP;
+    } catch (err) {
+      console.error(
+        "missive email filter promo thread lookup failed:",
+        err instanceof Error ? err.message : "error"
+      );
+    }
+  }
+  return decision;
+}
+
+async function decideBase(
+  email: IncomingEmail,
+  lookups: EmailFilterLookups,
+  opts: DecideOpts
 ): Promise<EmailFilterDecision> {
   if (isSendBlueOrCustomChannel(email, opts.env ?? process.env)) {
     return { action: "skip", reason: "sendblue_or_custom_channel" };
@@ -778,6 +819,20 @@ export async function decideEmailFilter(
   // Prospect-sent "Accepted:" RSVPs and SDR subjects never become a booking match.
   const preMatch = subjectPreviewGate(email);
   if (preMatch) return preMatch;
+
+  if (isGhlSender(email.fromEmail)) {
+    return { action: "skip_noise", reason: "ghl_notification" };
+  }
+  if (!isCalendarOrCalendlySender(email) && looksLikePromoEmail(email)) {
+    if (!isClearlyAboutDemo(email.body || email.preview)) return PROMO_SKIP;
+    const booked = matchBookedProspect(email, prospects, env);
+    if (!booked) return PROMO_SKIP;
+    return {
+      action: "route_to_mia",
+      reason: "promo_reply_about_demo",
+      matchedProspect: booked.name,
+    };
+  }
 
   const exact = matchBookedProspectExact(email, prospects, env);
   if (exact) {
@@ -865,6 +920,7 @@ export function buildAiTriagePrompt(email: IncomingEmail): string {
     "route_to_mia=false if this is an EXISTING PAYING Grassfed client asking about their live campaigns, billing, onboarding, support, or account.",
     "route_to_mia=false if this is SDR / setter / AE hiring, a job application, interview, contractor agreement, DocuSign, payroll, bank details, payout, or an internal operational digest.",
     "route_to_mia=false if this is an unsolicited freelance, developer, or agency cold pitch (freelancer/portfolio senders, offering a demo video or Loom video of engineering work, Node/Kafka pipelines, campaign-build or enrichment services).",
+    "route_to_mia=false if this is a reply to a Grassfed promotion or offer (for example the New Year's 2027 specials), unless it is clearly about a scheduled demo.",
     "If it is genuine demo doubt, bias toward route_to_mia=true.",
     `From: ${email.fromName || ""} <${email.fromEmail || ""}>`,
     `Subject: ${email.subject}`,
