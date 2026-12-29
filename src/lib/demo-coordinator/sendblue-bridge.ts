@@ -4,6 +4,7 @@
 // webhook's response. Dependency-injected so every guard is offline-testable.
 
 import { detectRescheduleIntent } from "./intent";
+import { isPromoText } from "./promo-filter";
 import {
   coerceContent,
   contentHash,
@@ -105,6 +106,7 @@ export interface BridgeResult {
     | "internal_skipped"
     | "not_demo_skipped"
     | "empty_skipped"
+    | "promo_skipped"
     | "outbound_error_skipped"
     | "echo_skipped"
     | "duplicate"
@@ -139,6 +141,9 @@ export async function processSendblueForMissive(
   const content = coerceContent(body.content, INBOUND_CONTENT_CAP);
   const mediaUrl = typeof body.media_url === "string" ? body.media_url : null;
   if (!content.trim() && !mediaUrl) return { action: "empty_skipped" };
+
+  // Promo copy and promo alerts stay out, on the live and catch-up paths alike.
+  if (isPromoText(content)) return { action: "promo_skipped" };
 
   const isOutbound = body.is_outbound === true;
   const isReaction = body.is_reaction === true;
