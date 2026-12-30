@@ -46,6 +46,33 @@ export function splitSolomonTomorrow<T extends SolomonListCard>(
   return { active, cancelled };
 }
 
+/**
+ * Whether the DB fallback may show this booking. Matches the live DB-only
+ * rules: real prospect demos with an email or phone. Pending demos always
+ * qualify. A cancelled or rescheduled demo qualifies only when a confirm row
+ * already exists, so the fallback does not invent rows the live list dropped.
+ * Opted-out prospects stay visible, same as the live list, with optedOut set
+ * by the caller.
+ */
+export function solomonFallbackBookingVisible(input: {
+  prospectName: string;
+  prospectEmail: string | null;
+  prospectPhone: string | null;
+  demoStatus: string | null;
+  hasStoredItem: boolean;
+  keepDemo: boolean;
+}): boolean {
+  if (!input.keepDemo) return false;
+  if (!input.prospectEmail && !input.prospectPhone) return false;
+  if (input.demoStatus === "pending") return true;
+  return input.hasStoredItem;
+}
+
+/** Existing confirm rows are left untouched. Only a missing row may be created. */
+export function solomonFallbackWrite(existing: boolean): "create" | "skip" {
+  return existing ? "skip" : "create";
+}
+
 export function updatedAgoLabel(fetchedAtMs: number, nowMs: number): string {
   const seconds = Math.max(0, Math.floor((nowMs - fetchedAtMs) / 1000));
   if (seconds < 10) return "Updated just now";

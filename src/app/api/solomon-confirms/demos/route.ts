@@ -1,6 +1,6 @@
-// GET /api/solomon-confirms/demos — Solomon's today + tomorrow only.
-// Same coordinator rows as Mia's sidebar, filtered server-side. Tomorrow is
-// the next Eastern calendar day, not Mia's next demo day.
+// GET /api/solomon-confirms/demos — Solomon's today + his next demo day.
+// Same coordinator rows as Mia's sidebar, filtered server-side. The next day
+// is the first upcoming day with one of his pending demos.
 
 import { NextRequest } from "next/server";
 import { requireSolomonLinkAuth, solomonJson } from "@/lib/demo-coordinator/solomon-api";

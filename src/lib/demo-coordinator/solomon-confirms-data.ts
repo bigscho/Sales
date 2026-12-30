@@ -1,19 +1,23 @@
-// Solomon's private confirms list. Always today and tomorrow in Eastern time.
-// Mia's "next demo day" skips days that only he booked, and a full calendar
-// sync of two days can stall the page. Read the shared coordinator rows first
-// so a booking that already landed still shows up, then refresh from the same
-// live payload the sidebar uses when that returns in time.
+// Solomon's private confirms list. Today, plus the next ET day that has one of
+// his pending demos. That day is independent of Mia's next demo day, which
+// skips days only he booked. The DB fallback reads existing coordinator rows
+// and creates a row only when one is missing, so a poll cannot wipe groupId,
+// calendarLabel, or verifiedDemoAt.
 
 import { prisma } from "@/lib/db";
 import { canonicalSourceKey } from "./keys";
 import { normalizeCallLog } from "./call-log";
-import { etDateString, etDayBoundsUtc, shiftYmd } from "./et-days";
-import { upsertConfirmItems } from "./coordinator-items";
+import { etDateString, etDayBoundsUtc, resolveNextDemoDay } from "./et-days";
+import { createMissingConfirmItems } from "./coordinator-items";
 import { getDemosPayload } from "./sidebar-data";
 import type { SidebarDemoCard } from "./sidebar-data";
 import type { LiveDemoDisplay } from "./live-sync";
+import { solomonDemoDaysAhead } from "./live-sync";
+import { keepDbOnlyDemo, groupFor, type GroupRowLite } from "./live-demos";
 import { isSolomonOwnedDemo, partitionSolomonItems } from "./solomon-experiment";
 import { coordinatorConfirmStatus } from "./confirm-status";
+import { loadOptOutIndex, matchesOptOut } from "@/lib/confirmations/opt-out";
+import { solomonFallbackBookingVisible } from "./solomon-list";
 
 const LIVE_WAIT_MS = 12_000;
 
@@ -28,6 +32,12 @@ export interface SolomonConfirmsPayload {
   today: SolomonDayPayload;
   next: SolomonDayPayload;
   fetchedAt: string;
+}
+
+export async function resolveSolomonNextDay(now: Date): Promise<{ ymd: string; skippedDays: string[] }> {
+  const days = await solomonDemoDaysAhead(now);
+  const next = resolveNextDemoDay(now, (ymd) => days.has(ymd));
+  return { ymd: next.targetYmd, skippedDays: next.skippedDays };
 }
 
 function closerName(name: string | null | undefined): "Colin" | "Matthew" | null {
@@ -69,7 +79,8 @@ async function solomonBookingsForDay(ymd: string) {
 
 function bookingToLive(
   row: Awaited<ReturnType<typeof solomonBookingsForDay>>[number],
-  ymd: string
+  ymd: string,
+  group: GroupRowLite | null
 ): LiveDemoDisplay {
   return {
     sourceKey: canonicalSourceKey({ bookingId: row.id }),
@@ -91,8 +102,8 @@ function bookingToLive(
     closerName: closerName(row.demo?.closer?.name ?? null),
     calendarLabel: null,
     htmlLink: null,
-    groupId: null,
-    groupLastInboundAt: null,
+    groupId: group?.groupId ?? null,
+    groupLastInboundAt: group?.lastInboundAt?.toISOString() ?? null,
     inviteStatus: row.inviteStatus,
     demoStatus: row.demo?.status ?? null,
     dbMismatch: false,
@@ -107,17 +118,65 @@ function bookingToLive(
 
 async function loadSolomonDayFromDb(ymd: string, now: Date): Promise<SolomonDayPayload> {
   const bookings = await solomonBookingsForDay(ymd);
-  if (bookings.length) {
-    await upsertConfirmItems(bookings.map((row) => bookingToLive(row, ymd)));
-  }
   const stored = await prisma.demoCoordinatorItem.findMany({
     where: { kind: "confirm", listDateEt: ymd },
   });
-  const bookingById = new Map(bookings.map((row) => [row.id, row]));
+  const storedByBooking = new Map(
+    stored.filter((row) => row.bookingId).map((row) => [row.bookingId!, row])
+  );
+  const visible = bookings.filter((row) =>
+    solomonFallbackBookingVisible({
+      prospectName: row.prospectName,
+      prospectEmail: row.prospectEmail,
+      prospectPhone: row.prospectPhone,
+      demoStatus: row.demo?.status ?? null,
+      hasStoredItem: storedByBooking.has(row.id),
+      keepDemo: keepDbOnlyDemo({
+        prospectName: row.prospectName,
+        prospectEmail: row.prospectEmail,
+        prospectPhone: row.prospectPhone,
+      }),
+    })
+  );
+
+  const groups: GroupRowLite[] = await prisma.sendblueGroup.findMany({
+    where: { internal: false },
+    select: {
+      groupId: true,
+      bookingId: true,
+      prospectPhone: true,
+      participants: true,
+      lastInboundAt: true,
+    },
+  });
+  const groupByBooking = new Map(
+    visible.map((row) => [row.id, groupFor(groups, [row.id], row.prospectPhone)])
+  );
+
+  const missing = visible.filter(
+    (row) => row.demo?.status === "pending" && !storedByBooking.has(row.id)
+  );
+  if (missing.length) {
+    await createMissingConfirmItems(
+      missing.map((row) => bookingToLive(row, ymd, groupByBooking.get(row.id) ?? null))
+    );
+  }
+
+  const freshStored = missing.length
+    ? await prisma.demoCoordinatorItem.findMany({
+        where: { kind: "confirm", listDateEt: ymd },
+      })
+    : stored;
+  const freshByBooking = new Map(
+    freshStored.filter((row) => row.bookingId).map((row) => [row.bookingId!, row])
+  );
+  const optOuts = await loadOptOutIndex();
   const items: SidebarDemoCard[] = [];
-  for (const row of stored) {
-    const booking = row.bookingId ? bookingById.get(row.bookingId) : undefined;
-    if (!booking) continue;
+  for (const booking of visible) {
+    const row = freshByBooking.get(booking.id);
+    if (!row) continue;
+    const group = groupByBooking.get(booking.id) ?? null;
+    const groupId = row.groupId ?? group?.groupId ?? null;
     const callLog = normalizeCallLog(row.callLog);
     items.push({
       itemId: row.id,
@@ -134,13 +193,13 @@ async function loadSolomonDayFromDb(ymd: string, now: Date): Promise<SolomonDayP
       closerName: closerName(booking.demo?.closer?.name ?? null) ?? row.closerName,
       calendarLabel: row.calendarLabel,
       htmlLink: null,
-      groupId: row.groupId,
+      groupId,
       conversationId: null,
       inviteStatus: booking.inviteStatus,
       demoStatus: booking.demo?.status ?? null,
       dbMismatch: false,
       statusMismatch: false,
-      optedOut: false,
+      optedOut: matchesOptOut(optOuts, booking.prospectPhone, groupId),
       possibleDuplicate: false,
       isNew: now.getTime() - booking.createdAt.getTime() < 24 * 60 * 60 * 1000,
       movedFrom: null,
@@ -211,13 +270,13 @@ async function loadSolomonDay(ymd: string, mode: "today" | "date", now: Date): P
   }
 }
 
-/** Today and tomorrow. Tomorrow is always the next calendar day, not Mia's next demo day. */
+/** Today and Solomon's next demo day, not Mia's next demo day. */
 export async function getSolomonConfirmsPayload(now = new Date()): Promise<SolomonConfirmsPayload> {
   const today = etDateString(now);
-  const tomorrow = shiftYmd(today, 1);
+  const next = await resolveSolomonNextDay(now);
   const [todayPayload, nextPayload] = await Promise.all([
     loadSolomonDay(today, "today", now),
-    loadSolomonDay(tomorrow, "date", now),
+    loadSolomonDay(next.ymd, "date", now),
   ]);
   return {
     today: todayPayload,

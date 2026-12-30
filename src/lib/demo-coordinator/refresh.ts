@@ -16,8 +16,8 @@ import {
   setConversationLabelsBatch,
   type LabelUpdate,
 } from "@/lib/missive";
-import { etDateString, isCurrentCoordinatorDay, resolveNextDemoDay, shiftYmd } from "./et-days";
-import { listLiveDemos, demoDaysAhead } from "./live-sync";
+import { etDateString, isCurrentCoordinatorDay, resolveNextDemoDay } from "./et-days";
+import { listLiveDemos, demoDaysAhead, solomonDemoDaysAhead } from "./live-sync";
 import { upsertConfirmItems } from "./coordinator-items";
 import { coordinatorConversationLabelUpdate } from "./missive-labels";
 
@@ -80,12 +80,12 @@ export async function linkMissingDemoConversations(
   return linked;
 }
 
-async function linkActiveDemoConversations(today: string, nextDemoDay: string): Promise<number> {
+async function linkActiveDemoConversations(days: string[]): Promise<number> {
   const [items, groups] = await Promise.all([
     prisma.demoCoordinatorItem.findMany({
       where: {
         kind: "confirm",
-        listDateEt: { in: [today, nextDemoDay] },
+        listDateEt: { in: days },
         groupId: { not: null },
       },
       select: { groupId: true, bookingId: true },
@@ -113,7 +113,7 @@ async function linkActiveDemoConversations(today: string, nextDemoDay: string): 
     liveBookings
       .filter((b) => {
         const day = etDateString(b.demoDate);
-        return day === today || day === nextDemoDay;
+        return days.includes(day);
       })
       .map((b) => b.id)
   );
@@ -171,14 +171,15 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
   const days = await demoDaysAhead(now);
   const next = resolveNextDemoDay(now, (ymd) => days.has(ymd));
   const nextDemoDay = next.targetYmd;
-  // Tomorrow is always a confirms day for Solomon, even when Mia's next demo
-  // day skips it because every pending demo that day is his.
-  const tomorrow = shiftYmd(today, 1);
+  // Solomon's next day can differ from Mia's when a weekend or a Solomon-only
+  // day sits between today and the next day she calls.
+  const solomonDays = await solomonDemoDaysAhead(now);
+  const solomonNextDay = resolveNextDemoDay(now, (ymd) => solomonDays.has(ymd)).targetYmd;
 
   // Live demos for both working days; upsert confirm items.
   const errors: string[] = [];
   let confirmsUpserted = 0;
-  for (const ymd of new Set([today, nextDemoDay, tomorrow])) {
+  for (const ymd of new Set([today, nextDemoDay, solomonNextDay])) {
     const live = await listLiveDemos(ymd);
     if (live.liveSyncError) errors.push(`${ymd}:${live.liveSyncError}`);
     const forDay = live.items.filter((i) => i.demoDateEt === ymd);
@@ -190,7 +191,7 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
   const staleConfirms = await prisma.demoCoordinatorItem.findMany({
     where: {
       kind: "confirm",
-      listDateEt: { in: [today, nextDemoDay] },
+      listDateEt: { in: [...new Set([today, nextDemoDay, solomonNextDay])] },
       confirmStatus: { not: "cancelled" },
       bookingId: { not: null },
     },
@@ -231,7 +232,7 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
   const sameDayLabel = process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
   const miaInboxLabel = process.env.MISSIVE_LABEL_MIA_INBOX_ID;
   if (missiveEnabled() && (todayLabel || tomorrowLabel || sameDayLabel || miaInboxLabel)) {
-    await linkActiveDemoConversations(today, nextDemoDay);
+    await linkActiveDemoConversations([...new Set([today, nextDemoDay, solomonNextDay])]);
     const conversations = await prisma.missiveConversation.findMany({
       where: { missiveConversationId: { not: null } },
       select: { groupId: true, missiveConversationId: true, demoKey: true, routedAt: true, routeReason: true },

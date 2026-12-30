@@ -1325,6 +1325,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
   const [solomonViewer, setSolomonViewer] = useState(false);
   const [day, setDay] = useState<string | null>(null); // null = Next Demo Day
   const [confirms, setConfirms] = useState<DemosPayload | null>(null);
+  const [solomonNext, setSolomonNext] = useState<DemosPayload | null>(null);
   const [today, setToday] = useState<DemosPayload | null>(null);
   const [resched, setResched] = useState<ReschedulePayload | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1371,6 +1372,14 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
     }
   }, [api]);
 
+  const loadSolomonNext = useCallback(async () => {
+    try {
+      setSolomonNext(await api<DemosPayload>("/api/missive-sidebar/demos?day=solomon-next"));
+    } catch (e) {
+      setError(e instanceof ApiError ? e.code : "load_failed");
+    }
+  }, [api]);
+
   const loadResched = useCallback(async () => {
     try {
       setResched(await api<ReschedulePayload>("/api/missive-sidebar/reschedules"));
@@ -1382,8 +1391,9 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
   const loadAll = useCallback(() => {
     void loadConfirms();
     void loadToday();
+    void loadSolomonNext();
     void loadResched();
-  }, [loadConfirms, loadToday, loadResched]);
+  }, [loadConfirms, loadToday, loadSolomonNext, loadResched]);
 
   // Initial + day change
   useEffect(() => {
@@ -1391,6 +1401,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
   }, [loadConfirms]);
   useEffect(() => {
     void loadToday();
+    void loadSolomonNext();
     void loadResched();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1400,6 +1411,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
     const demos = setInterval(() => {
       void loadConfirms();
       void loadToday();
+      void loadSolomonNext();
     }, 60_000);
     const clock = setInterval(() => setNow(new Date()), 60_000);
     const onFocus = () => loadAll();
@@ -1414,7 +1426,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [loadConfirms, loadToday, loadAll]);
+  }, [loadConfirms, loadToday, loadSolomonNext, loadAll]);
   useEffect(() => {
     if (tab !== "reschedules") return;
     void loadResched();
@@ -1594,13 +1606,13 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
     );
   }
 
-  const experimentOn = !!(confirms?.solomonExperiment || today?.solomonExperiment);
+  const experimentOn = !!(confirms?.solomonExperiment || today?.solomonExperiment || solomonNext?.solomonExperiment);
   const miaConfirms = (confirms?.items ?? []).filter((c) => !experimentOn || !c.solomonOwned);
-  const solomonConfirms = experimentOn ? (confirms?.items ?? []).filter((c) => c.solomonOwned) : [];
+  const solomonConfirms = experimentOn ? (solomonNext?.items ?? []).filter((c) => c.solomonOwned) : [];
   const solomonToday = experimentOn ? (today?.items ?? []).filter((c) => c.solomonOwned) : [];
   const solomonTabCount = solomonConfirms.length + solomonToday.length;
 
-  const active = tab === "confirms" || tab === "solomon" ? confirms : tab === "today" ? today : null;
+  const active = tab === "solomon" ? solomonNext : tab === "confirms" ? confirms : tab === "today" ? today : null;
   const fetchedLabel = active?.fetchedAt ? fmtTime(active.fetchedAt, ET) : null;
 
   // Confirms sections
@@ -2067,8 +2079,8 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
           </div>
           <div style={{ marginBottom: 6 }}>
             <b>
-              {confirms?.mode === "next" ? "Next Demo Day · " : ""}
-              {confirms ? dayHeading(confirms.day) : "…"}
+              {solomonNext?.mode === "next" ? "Next Demo Day · " : ""}
+              {solomonNext ? dayHeading(solomonNext.day) : "…"}
             </b>{" "}
             <span style={S.muted}>
               {solomonConfirms.length} confirm{solomonConfirms.length === 1 ? "" : "s"}

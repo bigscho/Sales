@@ -263,7 +263,7 @@ export function SolomonConfirmsClient() {
   return (
     <div style={page}>
       <h1 style={{ fontSize: 20, margin: "0 0 4px" }}>Your confirmation calls</h1>
-      <p style={muted}>Tomorrow’s calls first. This list stays in sync with the coordinator sidebar.</p>
+      <p style={muted}>Next demo day first. This list stays in sync with the coordinator sidebar.</p>
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10 }}>
         <span style={muted}>
           {loadingList && !data
@@ -278,7 +278,7 @@ export function SolomonConfirmsClient() {
       </div>
       {error && <div style={banner}>{error}</div>}
       {syncNote && !error && <div style={banner}>{syncNote}</div>}
-      {!data && loadingList && <div style={{ ...muted, marginTop: 16 }}>Loading tomorrow’s calls…</div>}
+      {!data && loadingList && <div style={{ ...muted, marginTop: 16 }}>Loading your confirms…</div>}
       {!data && !loadingList && error && (
         <div style={{ marginTop: 16 }}>
           <button type="button" style={actionBtn} onClick={() => void load()}>
@@ -289,13 +289,13 @@ export function SolomonConfirmsClient() {
       {data && tomorrow && today && (
         <>
           <Section
-            title={`Tomorrow · ${dayHeading(data.next.day)}`}
+            title={`Next demo day · ${dayHeading(data.next.day)}`}
             items={tomorrow.active}
-            empty="No calls for tomorrow yet."
+            empty="No calls on the next demo day yet."
             onPatch={patch}
           />
           {tomorrow.cancelled.length > 0 && (
-            <Collapsed title={`Cancelled tomorrow · ${tomorrow.cancelled.length}`} items={tomorrow.cancelled} onPatch={patch} />
+            <Collapsed title={`Cancelled on the next demo day · ${tomorrow.cancelled.length}`} items={tomorrow.cancelled} onPatch={patch} />
           )}
           <Section
             title={`Still today · ${dayHeading(data.today.day)}`}

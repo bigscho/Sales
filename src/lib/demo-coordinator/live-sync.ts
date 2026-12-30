@@ -638,3 +638,45 @@ export async function demoDaysAhead(now: Date): Promise<Set<string>> {
   );
   return new Set(miaDays.map((b) => etDateString(b.demoDate)));
 }
+
+/**
+ * Days in the next week with at least one of Solomon's pending demos.
+ * Independent of Mia's day set, which drops Solomon-only days.
+ */
+export async function solomonDemoDaysAhead(now: Date): Promise<Set<string>> {
+  const today = etDateString(now);
+  const { startUtc } = etDayBoundsUtc(today);
+  const end = new Date(startUtc.getTime() + 9 * 24 * 60 * 60 * 1000);
+  const bookings = await prisma.booking.findMany({
+    where: {
+      demoDate: { gte: startUtc, lt: end },
+      supersededAt: null,
+      demo: { status: "pending" },
+    },
+    select: {
+      demoDate: true,
+      prospectName: true,
+      prospectEmail: true,
+      prospectPhone: true,
+      setterId: true,
+      setter: { select: { id: true, name: true } },
+    },
+  });
+  return new Set(
+    bookings
+      .filter(
+        (b) =>
+          isSolomonOwnedDemo({
+            setterId: b.setterId ?? b.setter?.id ?? null,
+            setterName: b.setter?.name ?? null,
+          }) &&
+          (!!b.prospectEmail || !!b.prospectPhone) &&
+          keepDbOnlyDemo({
+            prospectName: b.prospectName,
+            prospectEmail: b.prospectEmail,
+            prospectPhone: b.prospectPhone,
+          })
+      )
+      .map((b) => etDateString(b.demoDate))
+  );
+}

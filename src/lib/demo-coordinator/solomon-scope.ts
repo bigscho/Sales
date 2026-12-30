@@ -5,7 +5,8 @@
 
 import { prisma } from "@/lib/db";
 import { getDemosPayload } from "./sidebar-data";
-import { etDateString, shiftYmd } from "./et-days";
+import { etDateString } from "./et-days";
+import { resolveSolomonNextDay } from "./solomon-confirms-data";
 import { isSolomonOwnedDemo, solomonExperimentEnabled } from "./solomon-experiment";
 
 export async function coordinatorItemIsSolomonOwned(item: {
@@ -30,10 +31,10 @@ export async function coordinatorItemIsSolomonOwned(item: {
   }
   const now = new Date();
   const today = etDateString(now);
-  const tomorrow = shiftYmd(today, 1);
+  const next = await resolveSolomonNextDay(now);
   const [todayPayload, nextPayload] = await Promise.all([
     getDemosPayload(today, { mode: "today", skippedDays: [] }, now),
-    getDemosPayload(tomorrow, { mode: "date", skippedDays: [] }, now),
+    getDemosPayload(next.ymd, { mode: "date", skippedDays: [] }, now),
   ]);
   return [...todayPayload.items, ...nextPayload.items].some(
     (card) => card.solomonOwned && (card.itemId === item.id || card.sourceKey === item.sourceKey)
