@@ -150,7 +150,7 @@ id, calendarEventId (unique), reason, dismissedAt
 | `POST /api/webhooks/stripe` | payment_intent.succeeded → creates payment, classifies MRR/one-time + new/returning, auto-matches to demo |
 | `POST /api/webhooks/fireflies` | Transcription completed → matches to demo, marks showed |
 | `POST /api/webhooks/missive` | Signed custom-channel reply → SendBlue group or original direct line and prospect. Conflicting destinations fail closed |
-| `POST /api/webhooks/missive-email-filter` | Four closer inboxes only. Exclude known clients, require a demo and assess the latest unquoted text or calendar change. Label only |
+| `POST /api/webhooks/missive-email-filter` | Four closer inboxes only. Exclude known clients, require a demo and assess the latest unquoted text or calendar change. An explicit invitee decline or event cancellation can override an update or confirmation subject. Label only |
 | `GET /api/missive-sidebar/refresh` | Every 10 min, catch up SendBlue groups and direct messages, refresh demos, sync shared labels, retry early email and reconcile managed Demo Emails |
 
 Migration `20261230170000_missive_demo_routing` adds `DemoCoordinatorItem.verifiedDemoAt`, demo attribution and direct reply addresses on `MissiveConversation`, plus `MissiveDemoEmail` and `MissiveDemoRetry`. No new message bodies. The Calendly cancellation hook checks the original event day before adding work. The refresh expires work at the Eastern day boundary and keeps Next Demo Day calls separate. See the [routing and approval guide](docs/demo-inbox/README.md). Never close, archive, delete or touch Gmail.

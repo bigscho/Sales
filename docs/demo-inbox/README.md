@@ -2,7 +2,7 @@
 
 ## Mia’s two daily jobs
 
-1. **Demos** is the unified queue for cancellation requests, calendar declines, proposed times and reschedule requests received today. A reply choosing a new slot counts. A routine confirmation, link request, informational calendar update or setter introduction stays out. Relevant mail remains available under **Demo Emails**. **Same-Day Reschedules** shows open coordinator requests.
+1. **Demos** is the unified queue for cancellation requests, calendar declines, proposed times and reschedule requests received today. A reply choosing a new slot counts. An update or confirmation also goes to Demos when the current message reports the invitee declining or the event being canceled. Ordinary confirmations, link requests, informational updates and setter introductions stay out. Relevant mail remains available under **Demo Emails**. **Same-Day Reschedules** shows open coordinator requests.
 2. **Tomorrow’s Confirms** is for calling booked prospects ahead of the next demo day. Keep the existing calendar logic that skips days without demos and Solomon’s separate confirmation list. **Today’s Demos** remains a roster. Neither roster creates inbox work.
 
 Use the original arrival day in America/New_York, regardless of the scheduled date. The first ten-minute refresh after Eastern midnight expires yesterday’s work even if unresolved. Email removals require the approved cleanup flag. Replaying an old text, email or Calendly cancellation cannot create new work today when the provider timestamp is available. Without a timestamp, receipt time is used. This code leaves the setters’ no-show workflow alone.
@@ -35,7 +35,7 @@ Applying the daily action criterion at arrival to 63 stored calendar decisions g
 | Review 51 | 19/25/6/1 | 18/0/31/2 | 43.2% → 100% | 95.0% → 90.0% |
 | Held 12 | 12/0/0/0 | 12/0/0/0 | 100% → 100% | 100% → 100% |
 
-Both missed declines concerned the same cancellation. Its structured notice still routed. All held calendar cases were positive, so this split cannot validate the reduction in false positives. The original raw content was discarded. The ledger lacks enough wording and sender details to rescore human replies or text requests under the new definition. New action rules and midnight rollover are covered by synthetic tests.
+Both missed declines concerned the same cancellation. Its structured notice still routed. All held calendar cases were positive, so this split cannot validate the reduction in false positives. The original raw content was discarded. The ledger lacks enough wording and sender details to rescore human replies or text requests under the new definition. Synthetic tests cover midnight rollover and the additional checks for declines and cancellations inside otherwise routine messages. The historical figures predate those body checks.
 
 ### Earlier evaluation of general relevance
 

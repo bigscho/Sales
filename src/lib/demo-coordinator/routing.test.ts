@@ -224,3 +224,43 @@ test("confirming the original slot stays separate from choosing a new one", () =
     }
   }
 });
+
+test("current decline or cancellation overrides the update or confirmation subject", async () => {
+  const env = { MISSIVE_LABEL_MIA_DEMO_EMAIL_ID: "mail", MISSIVE_LABEL_MIA_INBOX_ID: "demos" };
+  for (const [fromEmail, subject, body] of [
+    ["calendar-notification@google.com", "Updated invitation: Test Agent", "Test Agent has declined this invitation."],
+    ["notifications@calendly.com", "Reconfirmed: Test Agent", "This event has been canceled."],
+    ["notifications@calendly.com", "Confirmation for Test Agent", "Event status: Cancelled"],
+    ["calendar-notification@google.com", "Updated invitation: Test Agent", "Test Agent declined."],
+    ["calendar-notification@google.com", "Accepted: Test Agent", "Invitee response: Declined"],
+    [demo.email!, "Re: Accepted: Demo", "Sorry, I need to cancel."],
+    [demo.email!, "Re: Updated invitation: Demo", "I decline the invitation."],
+  ]) {
+    const decision = await decide({ subject, body, fromName: null, fromEmail });
+    assert.equal(decision.kind, "cancel", body);
+    const row = emailRecord(email, decision, now)!;
+    assert.deepEqual(emailLabelsFor(row, now, env), ["mail", "demos"]);
+    assert.deepEqual(emailLabelsFor(row, new Date(+now + 24 * HOUR), env), []);
+  }
+});
+
+test("calendar controls, quoted declines and another guest do not create work", async () => {
+  const env = { MISSIVE_LABEL_MIA_DEMO_EMAIL_ID: "mail", MISSIVE_LABEL_MIA_INBOX_ID: "demos" };
+  for (const subject of ["Updated invitation: Test Agent", "Reconfirmed: Test Agent"]) {
+    for (const body of [
+      "Need to cancel or reschedule? Click here.",
+      "RSVP options: Accepted, Tentative, Declined",
+      "Another Guest declined this invitation.",
+      "Test Agent accepted this invitation.\nOn Monday morning Pat wrote:\nTest Agent declined this invitation.",
+      "This event has not been canceled.",
+    ]) {
+      const decision = await decide({ subject, body, fromName: null, fromEmail: "calendar-notification@google.com" });
+      const row = emailRecord(email, decision, now);
+      assert.ok(!row || !emailLabelsFor(row, now, env).includes("demos"), body);
+    }
+  }
+  assert.notEqual((await decide({ subject: "Re: Accepted: Demo", body: "Please cancel my subscription" })).kind, "cancel");
+  const message = { subject: "Reconfirmed: Test Agent", body: "This event was cancelled.", fromEmail: "notifications@calendly.com" };
+  assert.equal((await decide(message, { findBookedProspects: async () => [] })).action, "skip");
+  assert.equal((await decide(message, { findClientByEmail: async e => e === demo.email ? { name: demo.name, email: e, reason: "paid" } : null })).action, "exclude_client");
+});

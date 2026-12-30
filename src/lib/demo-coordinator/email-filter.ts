@@ -105,7 +105,7 @@ const COLD_PITCH_FROM =
 const COLD_PITCH_OFFER =
   /\b((?:demo|loom)\s+videos?|engineering services|software development services|node(?:\.js)?\s*\/\s*kafka|kafka pipeline|campaign builds?)\b/i;
 
-const CALENDLY_FROM = /calendly\.com$/i;
+const CALENDLY_FROM = /(?:^|\.)calendly\.com$/i;
 
 const GOOGLE_CALENDAR_FROM = "calendar-notification@google.com";
 
@@ -240,6 +240,33 @@ export function isRoutineCalendarNotice(email: IncomingEmail): boolean {
 
 export function isActionableCalendarNotice(email: IncomingEmail): boolean {
   return ACTIONABLE_CALENDAR_SUBJECT.test(noticeSubject(email));
+}
+
+// Updates and confirmations may carry the actual RSVP in the new text.
+// Require an event-level status or a response attributed to this invitee.
+// A list of available RSVP buttons or another guest's response is insufficient.
+function calendarChange(email: IncomingEmail, text: string, demo?: ScheduledDemo): boolean {
+  const provider = isCalendarOrCalendlySender(email);
+  if (!provider && !ROUTINE_CALENDAR_SUBJECT.test(noticeSubject(email)) &&
+      !ACTIONABLE_CALENDAR_SUBJECT.test(noticeSubject(email))) return false;
+  if (!provider) {
+    const personal = /^(?:(?:hi|hello|sorry)[,!\s]+)?(?:please cancel|i (?:decline|(?:need|have|want) to (?:cancel|decline)|(?:can'?t|cannot) attend))\b/i;
+    if (personal.test(text) && !CLIENT_PATTERNS.test(text) &&
+        !/\b(?:subscription|service|account|listing|membership|plan)\b/i.test(text)) return true;
+  }
+  if (provider && [
+    /\b(?:this|the|your) (?:event|meeting|appointment|demo) (?:has been|was|is) cancell?ed\b/i,
+    /\b(?:event status|invitee (?:response|status)|rsvp status):\s*(?:declined|cancell?ed)\b/i,
+    /\b(?:the |your )?invitee (?:has )?(?:declined|cancell?ed)\b/i,
+  ].some(pattern => pattern.test(text) || pattern.test(email.subject))) return true;
+
+  const response = /\s+(?:has )?(?:declined|cancell?ed)(?:\s+(?:this|the|your|their)\s+(?:invitation|event|meeting|appointment|demo)\b|[.!]|$)/i.exec(text);
+  if (!response) return false;
+  if (!demo) return true; // Defer attribution until the booking lookup.
+  const author = text.slice(0, response.index).trim().toLowerCase();
+  const name = demo.name.trim().toLowerCase();
+  const address = normalizeEmailLower(demo.email);
+  return [name, address].some(id => id && (author === id || author.endsWith(" " + id) || author.endsWith("<" + id + ">")));
 }
 
 export function looksLikeHiringOrOps(
@@ -795,8 +822,12 @@ export async function decideEmailFilter(
   if (!raw.fromEmail) return { action: "skip", reason: "missing_sender" };
 
   const automated = isCalendarOrCalendlySender(raw);
-  const notice = isActionableCalendarNotice(raw) && (automated || !/^re\s*:/i.test(raw.subject));
-  const body = automated ? raw.body || raw.preview : ownReplyText(raw.body || raw.preview);
+  const personalReply = !automated && /^re\s*:/i.test(raw.subject);
+  const noticeSubjectMatch = isActionableCalendarNotice(raw) && !personalReply;
+  const currentText = ownReplyText(raw.body || raw.preview);
+  const possibleChange = calendarChange(raw, currentText);
+  const notice = noticeSubjectMatch || possibleChange;
+  const body = automated ? raw.body || raw.preview : currentText;
   const email = { ...raw, body, preview: ownReplyText(raw.preview), conversationSubject: null };
   try {
     const client = await lookups.findClientByEmail(raw.fromEmail) ||
@@ -808,16 +839,16 @@ export async function decideEmailFilter(
   if (isAutomatedNoise(email)) return { action: "skip_noise", reason: "automated_noise" };
   if (isGhlSender(email.fromEmail)) return { action: "skip_noise", reason: "ghl_notification" };
   const gate = subjectPreviewGate(email);
-  if (gate && !(gate.reason === "routine_calendar_notice" && !automated && isClearlyAboutDemo(body))) return gate;
+  if (gate && !(gate.reason === "routine_calendar_notice" && (possibleChange || (!automated && isClearlyAboutDemo(body))))) return gate;
   if (automated && !notice) return { action: "skip_noise", reason: "routine_calendar_notice" };
   if (/\breconnect\b/i.test(email.subject)) return { action: "skip_noise", reason: "reconnect" };
 
-  const promo = !notice && isPromoEmail({
+  const promo = (!notice || personalReply) && isPromoEmail({
     addresses: [...email.toEmails, ...email.ccEmails, ...headerAddresses(email)],
     subject: email.subject, text: raw.body || raw.preview,
   });
   let thread: ThreadEvidence = {};
-  if (!notice && email.conversationId && (email.references?.length || /^re\s*:/i.test(email.subject))) {
+  if (email.conversationId && (personalReply || (!notice && email.references?.length))) {
     thread = await lookups.threadEvidence?.(email) ?? {};
   }
   const demos = await lookups.findBookedProspects(now);
@@ -834,13 +865,15 @@ export async function decideEmailFilter(
     action: "route_to_mia", reason, demo, kind, matchedProspect: demo.name,
   });
   if (notice) {
-    const cancel = /^(?:declined|cancell?ed|proposed new time)/i.test(noticeSubject(email));
+    const change = possibleChange && calendarChange(email, currentText, demo);
+    if (!noticeSubjectMatch && !change) return { action: "skip_noise", reason: "routine_calendar_notice" };
+    const cancel = change || /^(?:declined|cancell?ed|proposed new time)/i.test(noticeSubject(email));
     if (demo.status === "showed" || demo.status === "rescheduled" ||
         (!activeDemo(demo, now) && !(cancel && (demo.status === "cancelled" || demo.openRequest)))) {
       return { action: "skip_noise", reason: "inactive_notice" };
     }
     const kind = cancel ? "cancel" : /^tentative/i.test(noticeSubject(email)) ? "tentative" : "update";
-    return { ...route(kind, "calendar_" + kind), noticeTime: automated ? calendlySlot(email.subject) : undefined };
+    return { ...route(kind, "calendar_" + kind), noticeTime: automated && !cancel ? calendlySlot(email.subject) : undefined };
   }
   const relevance = demoRelevance({ demo, now, text: body, subject: email.subject, previous: thread.previous, channel: "email" });
   if (relevance === "reply" || relevance === "request") {
