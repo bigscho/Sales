@@ -7,6 +7,7 @@ import {
   type SendbluePayloadLike,
 } from "./sendblue-bridge";
 import { contentHash } from "./text";
+import { textRoute } from "./text-routing";
 
 const NOW = new Date("2026-12-21T15:00:00.000Z");
 
@@ -47,6 +48,7 @@ function harness(over: Partial<Pick<Harness, "enabled" | "conversationId">> = {}
   h.deps = {
     enabled: () => h.enabled,
     now: () => NOW,
+    route: async (_id, message) => message.is_outbound ? "context" : "reply",
     isDemoLinked: async () => h.demoLinked,
     db: {
       async findOutboundByHandle(handle) {
@@ -405,4 +407,44 @@ test("oversized payloads are skipped", async () => {
     h.deps
   );
   assert.equal(r.action, "too_large");
+});
+
+test("a setter handoff stays on the day roster until a prospect replies in the existing chat", async () => {
+  const prior = process.env.MISSIVE_LABEL_MIA_INBOX_ID;
+  process.env.MISSIVE_LABEL_MIA_INBOX_ID = "lab-demos";
+  try {
+    const h = harness();
+    const demo = {
+      key: "booking:demo", name: "Example", phone: "+12025550100", email: null,
+      demoDate: NOW, status: "pending", openRequest: false,
+    };
+    h.deps.route = async (_id, m) => textRoute(demo, m, NOW);
+    h.postResult.conversationId = "chat";
+    const routes: string[] = [];
+    h.deps.db.upsertConversation = async (_id, route) => {
+      routes.push(route);
+      return { missiveConversationId: h.conversationId };
+    };
+    await processSendblueForMissive(inbound({
+      from_number: "+12109192134", content: "Your demo is at 3pm. If you need to reschedule, text here.",
+    }), { internal: false }, h.deps);
+    assert.deepEqual(h.posts[0].addSharedLabels, ["lab-today"]);
+    assert.equal(h.intents.length, 0);
+
+    await processSendblueForMissive(inbound({
+      message_handle: "out", is_outbound: true, content: "See you at 3pm",
+    }), { internal: false }, h.deps);
+    assert.equal(h.posts[1].addSharedLabels, undefined);
+
+    await processSendblueForMissive(inbound({
+      from_number: demo.phone, message_handle: "prospect", content: "Can we reschedule?",
+    }), { internal: false }, h.deps);
+    assert.deepEqual(routes, ["context", "context", "request"]);
+    assert.deepEqual(h.posts[2].addSharedLabels, ["lab-demos"]);
+    assert.equal(h.posts[2].conversationId, "chat");
+    assert.deepEqual(h.intents, [{ intent: "reschedule", groupId: "grp1", conversationId: "chat" }]);
+  } finally {
+    if (prior === undefined) delete process.env.MISSIVE_LABEL_MIA_INBOX_ID;
+    else process.env.MISSIVE_LABEL_MIA_INBOX_ID = prior;
+  }
 });

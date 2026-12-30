@@ -20,7 +20,7 @@ import {
 import { recordInboundOptOut } from "@/lib/confirmations/opt-out";
 import { scheduledDemos } from "./routing-prod";
 import { activeDemo, type ScheduledDemo } from "./routing";
-import { prepareHistory, textDemo, textReason, type DirectRoute } from "./text-routing";
+import { prepareHistory, textDemo, textRoute, type DirectRoute } from "./text-routing";
 import { prodEmailFilterLookups } from "./email-filter-prod";
 import { isDemoClient } from "./email-filter";
 import { normalizePhone10 } from "./keys";
@@ -39,7 +39,7 @@ import {
 } from "./thread-title";
 import { updateConversationSubjects } from "@/lib/missive";
 import { groupLookupPhones } from "./group-booking";
-import { sameDayRescheduleLabelIds, withMiaInboxParent } from "./missive-labels";
+import { sameDayRescheduleLabelIds } from "./missive-labels";
 
 const HOOK_BUDGET_MS = 5000;
 
@@ -48,7 +48,6 @@ function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, Direc
   const now = new Date();
   let snapshot: Promise<ScheduledDemo[]> | undefined;
   const linked = new Map<string, ScheduledDemo>();
-  const reasons = new Map<string, string>();
   const lookups = prodEmailFilterLookups();
   function title(groupId: string) {
     const { name, demoDate, closerName } = linked.get(groupId)!;
@@ -73,7 +72,7 @@ function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, Direc
       linked.set(groupId, open ? { ...demo, openRequest: true } : demo);
       return true;
     },
-    async relevant(groupId, message) {
+    async route(groupId, message) {
       const at = message.date_sent ? Date.parse(message.date_sent) : +now;
       // A bare answer to an outbound promotion needs the same context on
       // the live path and the catch-up path. History is already loaded on cron.
@@ -82,10 +81,7 @@ function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, Direc
       const previous = messages.filter(m => m.group_id === groupId && m.is_outbound && m.date_sent &&
         Date.parse(m.date_sent) < at && at - Date.parse(m.date_sent) < 7 * 86400000)
         .sort((a, b) => Date.parse(b.date_sent!) - Date.parse(a.date_sent!))[0];
-      const reason = textReason(linked.get(groupId)!, message, now, String(previous?.content || ""));
-      if (!reason) return false;
-      reasons.set(groupId, reason);
-      return true;
+      return textRoute(linked.get(groupId)!, message, now, String(previous?.content || ""));
     },
     db: {
       async findOutboundByHandle(handle) {
@@ -137,16 +133,17 @@ function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, Direc
           .delete({ where: { sendblueHandle: handle } })
           .catch(() => {});
       },
-      async upsertConversation(groupId) {
+      async upsertConversation(groupId, reason) {
         const dm = direct.get(groupId);
         const route = {
-          demoKey: linked.get(groupId)!.key, routeReason: reasons.get(groupId), routedAt: now,
+          demoKey: linked.get(groupId)!.key, routeReason: reason, routedAt: reason === "context" ? null : now,
           directPhone: dm?.phone, directLine: dm?.line,
         };
         return prisma.missiveConversation.upsert({
           where: { groupId },
           create: { groupId, ...route },
-          update: route,
+          // Team messages must neither reset the activity clock nor erase a request.
+          update: reason === "context" ? {} : route,
           select: { missiveConversationId: true },
         });
       },
@@ -180,7 +177,7 @@ function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, Direc
         prospectPhone: demo.phone,
         closerName: demo.closerName,
         subject: title(groupId),
-        labelIds: withMiaInboxParent(labelIds.length ? labelIds : [process.env.MISSIVE_LABEL_MIA_INBOX_ID]),
+        labelIds,
       };
     },
     post: (opts) => postCustomChannelMessage(opts),

@@ -15,7 +15,7 @@ const ENV = {
   MISSIVE_LABEL_MIA_INBOX_ID: "lab-demos",
 };
 
-test("parent Demos is appended alongside every configured subtag", () => {
+test("email and same-day routing include parent Demos", () => {
   assert.deepEqual(demoEmailRouteLabelIds(ENV), ["lab-email", "lab-demos"]);
   assert.deepEqual(withMiaInboxParent(["lab-today"], ENV), ["lab-today", "lab-demos"]);
   assert.deepEqual(withMiaInboxParent(["lab-tomorrow"], ENV), ["lab-tomorrow", "lab-demos"]);
@@ -42,7 +42,7 @@ test("unset MISSIVE_LABEL_MIA_INBOX_ID is a no-op", () => {
   assert.equal(update.remove.includes("lab-demos"), false);
 });
 
-test("parent Demos stays on through Tomorrow's Confirms → Today's Demos rollover", () => {
+test("recent prospect activity keeps Demos through Tomorrow's Confirms → Today's Demos rollover", () => {
   const labels = {
     today: "lab-today",
     tomorrow: "lab-tomorrow",
@@ -54,6 +54,7 @@ test("parent Demos stays on through Tomorrow's Confirms → Today's Demos rollov
     today: "2026-12-22",
     nextDemoDay: "2026-12-23",
     hasOpenReschedule: false,
+    hasActivity: true,
     labels,
   });
   assert.deepEqual(tomorrow.add, ["lab-tomorrow", "lab-demos"]);
@@ -65,6 +66,7 @@ test("parent Demos stays on through Tomorrow's Confirms → Today's Demos rollov
     today: "2026-12-23",
     nextDemoDay: "2026-12-24",
     hasOpenReschedule: false,
+    hasActivity: true,
     labels,
   });
   assert.deepEqual(today.add, ["lab-today", "lab-demos"]);
@@ -121,4 +123,17 @@ test("refresh label sync never adds or removes Demo Emails", () => {
   });
   assert.equal(update.add.includes("lab-email"), false);
   assert.equal(update.remove.includes("lab-email"), false);
+});
+
+test("day-only chats never enter Demos on refresh or overnight rollover", () => {
+  const base = {
+    demoDay: "2026-12-23", today: "2026-12-22", nextDemoDay: "2026-12-23", hasOpenReschedule: false,
+    labels: { today: "today", tomorrow: "next", sameDay: "requests", miaInbox: "demos" },
+  };
+  assert.deepEqual(coordinatorConversationLabelUpdate(base).add, ["next"]);
+  assert.deepEqual(coordinatorConversationLabelUpdate({ ...base, today: base.demoDay }).add, ["today"]);
+  const legacy = coordinatorConversationLabelUpdate({ ...base, preserveExistingParent: true });
+  assert.ok(!legacy.add.includes("demos") && !legacy.remove.includes("demos"));
+  assert.deepEqual(coordinatorConversationLabelUpdate({ ...base, hasOpenReschedule: true }).add, ["next", "requests", "demos"]);
+  assert.deepEqual(coordinatorConversationLabelUpdate({ ...base, demoDay: null, hasActivity: true }).add, ["demos"]);
 });

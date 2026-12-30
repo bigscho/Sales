@@ -18,7 +18,8 @@ import {
   formatInboundSenderName,
   formatSendblueThreadTitle,
 } from "./thread-title";
-import { withMiaInboxParent } from "./missive-labels";
+import { miaInboxLabelId, uniqueLabelIds } from "./missive-labels";
+import type { TextRoute } from "./text-routing";
 
 /** Echo race window: SendBlue may echo our own send before the Missive webhook
  * stored the returned handle. Same group + same contentHash within this window
@@ -66,12 +67,12 @@ export interface BridgeDeps {
     /** Release the claim after a failed post so a webhook retry can succeed. */
     releaseForwarded(handle: string): Promise<void>;
     /** Serialize first-message conversation creation; returns the known Missive id. */
-    upsertConversation(groupId: string): Promise<{ missiveConversationId: string | null }>;
+    upsertConversation(groupId: string, route: TextRoute): Promise<{ missiveConversationId: string | null }>;
     saveConversationId(groupId: string, conversationId: string): Promise<void>;
   };
   /** True when the group is tied to a demo booking or coordinator item. */
   isDemoLinked(groupId: string): Promise<boolean>;
-  relevant?(groupId: string, message: SendbluePayloadLike): Promise<boolean>;
+  route(groupId: string, message: SendbluePayloadLike): Promise<TextRoute | null>;
   /** Prospect display name + subject + day labels for a (possibly new) thread. */
   threadMeta(groupId: string): Promise<{
     fromName: string | null;
@@ -172,7 +173,8 @@ export async function processSendblueForMissive(
     }
   }
 
-  if (deps.relevant && !(await deps.relevant(groupId, body))) return { action: "not_demo_skipped" };
+  const route = await deps.route(groupId, body);
+  if (!route) return { action: "not_demo_skipped" };
 
   // Atomic per-message dedupe (webhook retries, double deliveries).
   const fromNumber = body.from_number ?? body.number;
@@ -191,7 +193,7 @@ export async function processSendblueForMissive(
 
   // Conversation row first (unique groupId serializes two simultaneous first
   // messages; Missive-side `references` threading dedupes the rest).
-  const conversation = await deps.db.upsertConversation(groupId);
+  const conversation = await deps.db.upsertConversation(groupId, route);
   const meta = await deps.threadMeta(groupId);
   const fromId = fromNumber == null ? groupId : String(fromNumber);
   const fromName = isOutbound
@@ -204,6 +206,12 @@ export async function processSendblueForMissive(
   const conversationSubject =
     meta.subject || formatSendblueThreadTitle(meta.fromName);
 
+  // Day labels are rosters. Only a useful incoming message promotes the
+  // thread into Demos, even if the setter already created the conversation.
+  const labels = uniqueLabelIds([
+    ...(conversation.missiveConversationId ? [] : meta.labelIds),
+    route !== "context" ? miaInboxLabelId() : undefined,
+  ]);
   let posted: PostMessageResult;
   try {
     posted = await deps.post({
@@ -218,9 +226,7 @@ export async function processSendblueForMissive(
         : undefined,
       conversationId: conversation.missiveConversationId,
       conversationSubject,
-      addSharedLabels: conversation.missiveConversationId
-        ? undefined
-        : withMiaInboxParent(meta.labelIds),
+      addSharedLabels: labels.length ? labels : undefined,
     });
     if (!posted.ok) throw new Error(`missive_post_${posted.status}`);
   } catch (err) {
@@ -241,7 +247,7 @@ export async function processSendblueForMissive(
 
   // Inbound reschedule intent — real text messages only, never reactions.
   let intent: "cancel" | "reschedule" | null = null;
-  if (!isOutbound && !isReaction) {
+  if (route !== "context" && !isOutbound && !isReaction) {
     intent = detectRescheduleIntent(content);
     if (intent) {
       await deps.onRescheduleIntent(intent, groupId, conversationId);

@@ -136,7 +136,7 @@ id, calendarEventId (unique), reason, dismissedAt
 | `MISSIVE_DEMO_EMAIL_CLEANUP` | Default off. Requires live email routing and Colin's approval to enable removal of stale managed labels |
 | `MISSIVE_CATCHUP_SINCE` | ISO lower bound for SendBlue history, required for direct messages. Normal polling covers up to 48h and 300 messages |
 | `MISSIVE_LABEL_MIA_DEMO_EMAIL_ID` | Shared Missive label applied when an email is routed to Mia |
-| `MISSIVE_LABEL_MIA_INBOX_ID` | Optional parent `Demos` shared label (`da31e1b5-5e36-417d-9e83-84c33fc1b29a` in Production). Applied with any of the 4 category subtags. Unset = no-op |
+| `MISSIVE_LABEL_MIA_INBOX_ID` | Optional parent `Demos` shared label (`da31e1b5-5e36-417d-9e83-84c33fc1b29a` in Production). Apply for routed demo mail, relevant prospect replies and open requests. Today’s and tomorrow’s rosters can carry setter handoffs independently. Unset = no-op |
 | `MISSIVE_EMAIL_FILTER_AI_API_KEY` | Optional AI key for triage of ambiguous replies linked to a demo; falls back to `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` |
 
 ---

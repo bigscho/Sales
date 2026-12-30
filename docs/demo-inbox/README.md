@@ -1,5 +1,13 @@
 # Mia's Demos inbox
 
+## Where Mia should work
+
+Use **Demos** for reschedules, cancellations, calendar declines and other relevant prospect replies. **Today’s Demos** and **Tomorrow’s Confirms** are rosters. A setter can start a group in a day view without adding it to Demos. **Same-Day Reschedules** and **Demo Emails** remain available for focused work. Missive supports [label mailboxes](https://missiveapp.com/docs/core-features/search-and-filter) and [pinned filters](https://missiveapp.com/docs/core-features/search-and-filter/faq). Excluding the entire SendBlue channel would hide requests in those same threads.
+
+SendBlue sees a setter using a personal phone as inbound. Check the individual sender against the team directory, internal domains and configured internal group handles, including Apple IDs. Staff messages and outbound replies that pass relevance are context only. They cannot start a reschedule or renew inbox activity. An actual request can be the first message. A later useful prospect reply promotes an existing conversation immediately. Refresh keeps open requests visible and never promotes a thread just because its day changed. Check the team directory for unlisted setter handles before rollout. An unfamiliar sender can still be a prospect.
+
+A separate read-only check found only recognized team senders in the available SendBlue history of 11 of 19 mapped group chats in Demos. This snapshot measures possible clutter, not expected removals. Preserve existing parent membership for unclassified chats while on the roster. Review old labels with Colin before changing them, keeping mixed threads and outstanding requests. Verify the Demos label mailbox with an approved test conversation before relying on the sidebar presentation.
+
 ## What routes
 
 The unit of work is the scheduled demo. A matching person can still send a job inquiry, a promo reply or a support request.
@@ -27,7 +35,7 @@ Manually mark route (+) for coordination, attendance problems, prep, timing chan
 
 **Email.** Sampled 62 labeled and 41 unlabeled conversations. Historical logs lacked conversation IDs, so unlabeled is a sampling category and does not prove rejection. Some mail predates the filter. Replay compared the deterministic email functions at `64d486a` and in this change on the same messages. No external AI calls. Scoring is at arrival. A useful update can later be superseded, and a retry earns no credit for the original miss.
 
-**Texts.** Used 47 forwarded group message previews and six filtered internal events checked against internal status and forwarding records. Baseline is observed forwarding. Replay used the new identity and relevance functions with available participant phones, earlier team messages and booking state. Internal events were excluded by the internal-group gate in both versions. Previews can truncate. No authorized provider history was available for direct traffic or other rejected texts. Direct and automated-line tests used simulated provider responses. Their real precision and recall remain unknown.
+**Texts.** Used 47 forwarded group message previews and six filtered internal events checked against internal status and forwarding records. Baseline is observed forwarding. This measures message relevance before the separate author and parent-label decision. The group scores do not measure final Demos visibility. Replay used the new identity and relevance functions with available participant phones, earlier team messages and booking state. Internal events were excluded by the internal-group gate in both versions. Previews can truncate. No authorized provider history was available for direct traffic or other rejected texts. Direct and automated-line tests used simulated provider responses. Their real precision and recall remain unknown.
 
 **As-of reconstruction.** Restrict bookings, demos, coordinator entries and client evidence to records available by receipt. Apply supersession and rebooking only once effective, reverse later slot changes with audit before-images, and use then-known status or pending when no prior status can be established. Use only earlier thread messages for context. Mutable identities and incomplete audits limit reconstruction. The proposed replay has no historical fresh-verification stamps. No subsequent labels or eventual outcomes are prediction inputs.
 

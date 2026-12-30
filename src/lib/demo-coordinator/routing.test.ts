@@ -4,7 +4,7 @@ import { activeDemo, chooseDemo, demoRelevance, HOUR, type ScheduledDemo } from 
 import { calendlySlot, decideEmailFilter, type EmailFilterLookups, type IncomingEmail } from "./email-filter";
 import { enrichEmailFromMissive } from "./email-filter-prod";
 import { emailRecord, removableEmailLabels, wantedEmails } from "./email-lifecycle";
-import { prepareHistory, textDemo, textReason } from "./text-routing";
+import { prepareHistory, textDemo, textReason, textRoute } from "./text-routing";
 
 const now = new Date("2026-12-30T15:00Z");
 const demo: ScheduledDemo = {
@@ -149,4 +149,28 @@ test("an open reschedule keeps a short text answer useful after a no-show", () =
   assert.equal(textReason(demo, { content: 'Loved “Can we reschedule?”' }, now), null);
   assert.equal(textReason(demo, { content: "Please pause all campaigns" }, now), null);
   assert.equal(demoRelevance({ demo, now, channel: "direct", text: "Sure" }), "unrelated");
+});
+
+test("route by author, never discard a prospect's first message or an alternate reschedule", () => {
+  const m = { group_id: "group", from_number: demo.phone, content: "Please cancel" };
+  assert.equal(textRoute(demo, m, now), "request");
+  assert.equal(textRoute(demo, { ...m, from_number: "+12025550109" }, now), "request");
+  assert.equal(textRoute(demo, { ...m, from_number: "alt@example.org", content: "Sure" }, now, "Reschedule to Friday?"), "reply");
+  assert.equal(textRoute(demo, { ...m, group_id: "dm:test", content: "Yes" }, now, "Reschedule to Friday?"), "reply");
+  assert.equal(textRoute(demo, { ...m, from_number: "+12025550109", content: "If you need to cancel, let us know" }, now), "context");
+});
+
+test("configured setter Apple IDs are inbound team context on webhook and catch-up", () => {
+  const old = process.env.SENDBLUE_INTERNAL_GROUPS;
+  process.env.SENDBLUE_INTERNAL_GROUPS = "setters:setter@example.org,+12025550109";
+  try {
+    for (const number of ["Setter@example.org", "+12025550109"]) {
+      const m = { group_id: "group", number, content: "See you at 2pm", is_outbound: false };
+      assert.equal(textRoute(demo, m, now), "context");
+      assert.equal(textRoute(demo, { ...m, number: demo.phone, content: "Can we reschedule?" }, now), "request");
+    }
+  } finally {
+    if (old === undefined) delete process.env.SENDBLUE_INTERNAL_GROUPS;
+    else process.env.SENDBLUE_INTERNAL_GROUPS = old;
+  }
 });

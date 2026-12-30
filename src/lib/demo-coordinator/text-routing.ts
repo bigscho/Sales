@@ -1,5 +1,6 @@
 import { contentHash } from "./text";
-import { internalPhoneSet } from "./email-filter";
+import { internalGroupConfigFromEnv, normalizeHandle } from "@/lib/confirmations/internal-group";
+import { internalPhoneSet, isInternalTeamEmail } from "./email-filter";
 import { isGrassfedTeamPhone } from "./team-phones";
 import { normalizePhone10 } from "./keys";
 import { chooseDemo, demoRelevance, type ScheduledDemo } from "./routing";
@@ -44,4 +45,27 @@ export function textReason(demo: ScheduledDemo, message: CatchupMessage, now: Da
     channel: message.group_id?.startsWith("dm:") ? "direct" : "group",
   });
   return reason === "request" || reason === "reply" ? reason : null;
+}
+
+// SendBlue's direction is relative to the service line. A setter writing from
+// their own phone is inbound, even in the first message of a prospect group.
+export type TextRoute = "context" | "reply" | "request";
+
+export function textRoute(demo: ScheduledDemo, message: CatchupMessage, now: Date, previous?: string): TextRoute | null {
+  const reason = textReason(demo, message, now, previous);
+  if (!reason) return null;
+  if (message.is_outbound) return "context";
+  if (message.group_id?.startsWith("dm:")) return reason;
+
+  const sender = normalizeHandle(message.from_number || message.number);
+  const knownTeam = sender && (isGrassfedTeamPhone(sender) || isInternalTeamEmail(sender) ||
+    internalGroupConfigFromEnv().groups.some(g => g.phones.some(p => normalizeHandle(p) === sender)));
+  if (knownTeam) return "context";
+  if (sender && (sender === normalizeHandle(demo.phone) || sender === normalizeHandle(demo.email))) return reason;
+
+  // An unrecognized member giving the prospect instructions can mention
+  // cancellation in the handoff. Keep actual requests from alternate handles.
+  const text = String(message.content || "");
+  if (/\b(?:if you (?:ever )?(?:need|want|have) to (?:cancel|reschedule)|introduc(?:e|ing) you to|your (?:demo|call) is (?:booked|scheduled|set))\b/i.test(text)) return "context";
+  return reason;
 }

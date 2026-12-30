@@ -1,7 +1,6 @@
 // Missive shared-label helpers for Mia's unified Demos inbox.
-// Parent `Demos` (`MISSIVE_LABEL_MIA_INBOX_ID`) is applied alongside any of the
-// four category subtags. Unset parent is a no-op so existing label-only
-// behavior stays intact. These helpers never close, archive, or drop labels.
+// Day labels are rosters. Demos contains useful prospect activity, open
+// requests and routed email. These helpers never close or archive threads.
 
 export type LabelEnv = { [key: string]: string | undefined };
 
@@ -59,13 +58,13 @@ export interface CoordinatorLabelSyncInput {
   nextDemoDay: string;
   hasOpenReschedule: boolean;
   hasActivity?: boolean;
+  preserveExistingParent?: boolean;
   labels: CoordinatorLabelIds;
 }
 
 /**
- * Label add/remove set for one linked SendBlue thread. Parent Demos stays on
- * through Tomorrow's Confirms → Today's Demos rollover, and comes off once
- * none of Today's Demos / Tomorrow's Confirms / Same-Day Reschedules apply.
+ * Day rollover changes roster membership independently of Mia's inbox.
+ * Avoid changing an unknown legacy thread's parent while it is on a roster.
  * Demo Emails is never added or removed here.
  */
 export function coordinatorConversationLabelUpdate(
@@ -88,9 +87,10 @@ export function coordinatorConversationLabelUpdate(
     (input.hasOpenReschedule ? add : remove).push(labels.sameDay);
   }
 
-  const keepParent = isToday || isNextDemoDay || input.hasOpenReschedule || input.hasActivity;
+  const keepParent = input.hasOpenReschedule || input.hasActivity;
   if (labels.miaInbox) {
-    (keepParent ? add : remove).push(labels.miaInbox);
+    if (keepParent) add.push(labels.miaInbox);
+    else if (!input.preserveExistingParent || (!isToday && !isNextDemoDay)) remove.push(labels.miaInbox);
   }
 
   return { add: uniqueLabelIds(add), remove: uniqueLabelIds(remove) };

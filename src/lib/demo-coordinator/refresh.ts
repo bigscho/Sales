@@ -131,7 +131,7 @@ async function linkActiveDemoConversations(today: string, nextDemoDay: string): 
     mappedConversationIds,
   });
   const unmapped = await prisma.missiveConversation.findMany({
-    where: { missiveConversationId: null, routedAt: { gte: new Date(Date.now() - 7 * 86400000) } },
+    where: { missiveConversationId: null, updatedAt: { gte: new Date(Date.now() - 7 * 86400000) } },
     select: { groupId: true },
   });
   for (const row of unmapped) if (!missing.includes(row.groupId)) missing.push(row.groupId);
@@ -223,7 +223,7 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
     await linkActiveDemoConversations(today, nextDemoDay);
     const conversations = await prisma.missiveConversation.findMany({
       where: { missiveConversationId: { not: null } },
-      select: { groupId: true, missiveConversationId: true, demoKey: true, routedAt: true },
+      select: { groupId: true, missiveConversationId: true, demoKey: true, routedAt: true, routeReason: true },
     });
     if (conversations.length > 0) {
       const groupIds = conversations.map((c) => c.groupId);
@@ -273,12 +273,10 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
         const demoDay = demoDayByGroup.get(conv.groupId) ?? null;
         // Follows the NEXT DEMO DAY, not literal tomorrow — Friday labels
         // Monday's confirms so the left rail matches the sidebar.
-        // Parent Demos stays on through Tomorrow → Today rollover, and is
-        // removed once none of the 3 SendBlue category subtags apply.
-        // Demo Emails threads are not in this SendBlue conversation table.
         const { add, remove } = coordinatorConversationLabelUpdate({
           demoDay,
           hasActivity: recent.has(conv.groupId),
+          preserveExistingParent: !conv.routeReason,
           today,
           nextDemoDay,
           hasOpenReschedule: openRescheduleGroups.has(conv.groupId),
