@@ -26,21 +26,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isLoginPage = pathname === "/login";
   // Missive's 320px iframe gets a bare page — never the Sales nav shell.
   const isMissiveSidebar = pathname.startsWith("/missive-sidebar");
+  const isSolomonConfirms = pathname.startsWith("/solomon-confirms");
   const [session, setSession] = useState<Session | null>(null);
   const [navOpen, setNavOpen] = useState(false);
 
   useEffect(() => {
-    if (isLoginPage || isMissiveSidebar) return;
+    if (isLoginPage || isMissiveSidebar || isSolomonConfirms) return;
     fetch("/api/auth")
       .then(r => r.json())
       .then(d => setSession(d.session || null))
       .catch(() => {});
-  }, [isLoginPage, isMissiveSidebar]);
+  }, [isLoginPage, isMissiveSidebar, isSolomonConfirms]);
 
   // Close the mobile drawer whenever the route changes
   useEffect(() => { setNavOpen(false); }, [pathname]);
 
-  if (isLoginPage || isMissiveSidebar) {
+  if (isLoginPage || isMissiveSidebar || isSolomonConfirms) {
     return <>{children}</>;
   }
 

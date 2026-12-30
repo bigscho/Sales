@@ -22,6 +22,7 @@ import { canApplyConfirmStatusPatch } from "@/lib/demo-coordinator/confirm-statu
 import { setConversationLabelsBatch } from "@/lib/missive";
 import { sameDayRescheduleLabelIds } from "@/lib/demo-coordinator/missive-labels";
 import { isSolomonOwnedDemo, solomonExperimentEnabled } from "@/lib/demo-coordinator/solomon-experiment";
+import { notesWriteAllowed } from "@/lib/demo-coordinator/solomon-link";
 
 export const dynamic = "force-dynamic";
 
@@ -45,6 +46,7 @@ interface PatchBody {
   rebookedFor?: string | null;
   seen?: boolean;
   loggedBy?: string;
+  expectedNotes?: string | null;
 }
 
 async function syncSameDayLabel(groupId: string | null, add: boolean): Promise<void> {
@@ -170,7 +172,12 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
       }
       data.confirmStatus = body.confirmStatus;
     }
-    if (body.notes !== undefined) data.notes = String(body.notes).slice(0, 5000) || null;
+    if (body.notes !== undefined) {
+      if (body.expectedNotes !== undefined && !notesWriteAllowed(existing.notes, body.expectedNotes)) {
+        return sidebarJson({ error: "stale_notes", notes: existing.notes }, { status: 409 });
+      }
+      data.notes = String(body.notes).slice(0, 5000) || null;
+    }
     if (body.seen) data.lastSeenInboundAt = new Date();
     if (body.rebooked !== undefined) {
       if (body.rebooked) {

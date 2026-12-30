@@ -511,18 +511,31 @@ function Notes({
 }) {
   const [value, setValue] = useState(card.notes ?? "");
   const [saved, setSaved] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const focused = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latest = useRef(value);
   latest.current = value;
+  const expected = useRef(card.notes ?? "");
+
+  useEffect(() => {
+    if (dirty || focused.current) return;
+    setValue(card.notes ?? "");
+    expected.current = card.notes ?? "";
+  }, [card.notes, dirty]);
 
   const save = useCallback(async () => {
     if (!card.itemId) return;
-    if ((card.notes ?? "") === latest.current) return;
-    await onAction(card.itemId, { notes: latest.current });
+    if ((expected.current ?? "") === latest.current) {
+      setDirty(false);
+      return;
+    }
+    await onAction(card.itemId, { notes: latest.current, expectedNotes: expected.current });
+    expected.current = latest.current;
+    setDirty(false);
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [card.itemId, card.notes]);
+  }, [card.itemId, onAction]);
 
   useEffect(() => () => {
     if (timer.current) clearTimeout(timer.current);
@@ -545,12 +558,19 @@ function Notes({
           color: "var(--missive-text-color-a)",
           resize: "vertical",
         }}
+        onFocus={() => {
+          focused.current = true;
+        }}
         onChange={(e) => {
           setValue(e.target.value);
+          setDirty(true);
           if (timer.current) clearTimeout(timer.current);
           timer.current = setTimeout(() => void save(), 800);
         }}
-        onBlur={() => void save()}
+        onBlur={() => {
+          focused.current = false;
+          void save();
+        }}
       />
       {saved && (
         <span style={{ ...S.green, position: "absolute", right: 6, top: 4, fontSize: 11 }}>
@@ -1375,11 +1395,16 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
     }, 60_000);
     const clock = setInterval(() => setNow(new Date()), 60_000);
     const onFocus = () => loadAll();
+    const onVis = () => {
+      if (document.visibilityState === "visible") loadAll();
+    };
     window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVis);
     return () => {
       clearInterval(demos);
       clearInterval(clock);
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVis);
     };
   }, [loadConfirms, loadToday, loadAll]);
   useEffect(() => {

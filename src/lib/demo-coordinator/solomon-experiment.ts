@@ -27,6 +27,12 @@ export const SOLOMON_EXPERIMENT = {
    */
   missiveEmails: [] as readonly string[],
   missiveNameHints: ["solomon"] as const,
+  /**
+   * Bump this integer to revoke every outstanding private Solomon link.
+   * The link token is derived from SESSION_SECRET + this version, so no
+   * Vercel env var or migration is required.
+   */
+  linkVersion: 1,
 };
 
 type EnvLike = { [key: string]: string | undefined };
