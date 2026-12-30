@@ -25,6 +25,19 @@ export default function SettingsPage() {
   const [syncLogs, setSyncLogs] = useState<SyncLogRecord[]>([]);
   const [categories, setCategories] = useState<CategoryRecord[]>([]);
   const [newCategory, setNewCategory] = useState("");
+  const [solomonLinkMsg, setSolomonLinkMsg] = useState<string | null>(null);
+
+  const copySolomonLink = async () => {
+    setSolomonLinkMsg(null);
+    const res = await fetch("/api/solomon-confirms/link");
+    const data = (await res.json().catch(() => ({}))) as { url?: string; error?: string };
+    if (!res.ok || !data.url) {
+      setSolomonLinkMsg(data.error === "experiment_off" ? "The Solomon experiment is off." : "Could not copy the link.");
+      return;
+    }
+    await navigator.clipboard.writeText(data.url);
+    setSolomonLinkMsg("Copied Solomon's private confirms link.");
+  };
 
   const loadData = useCallback(() => {
     fetch("/api/settings").then((r) => r.json()).then((data) => {
@@ -58,6 +71,22 @@ export default function SettingsPage() {
   return (
     <div className="space-y-6">
       <h2 className="text-2xl font-bold">Settings</h2>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Solomon confirms link</CardTitle>
+          <CardDescription>
+            Private browser link for Solomon&apos;s confirmation calls. No Missive account or login.
+            Bump linkVersion in solomon-experiment.ts to revoke it.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button size="sm" onClick={() => void copySolomonLink()}>
+            Copy Solomon&apos;s link
+          </Button>
+          {solomonLinkMsg && <p className="text-sm mt-2">{solomonLinkMsg}</p>}
+        </CardContent>
+      </Card>
 
       {/* Expense Categories */}
       <Card>

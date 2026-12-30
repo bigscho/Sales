@@ -7,7 +7,7 @@ const SECRET = new TextEncoder().encode(process.env.SESSION_SECRET || "grassfed-
 // Routes that don't require auth
 // /missive-sidebar runs inside Missive's iframe with its own fragment-token
 // auth (src/lib/demo-coordinator/security.ts); its APIs verify every request.
-const PUBLIC_ROUTES = ["/login", "/api/auth", "/missive-sidebar"];
+const PUBLIC_ROUTES = ["/login", "/api/auth", "/missive-sidebar", "/solomon-confirms"];
 // Webhook/cron routes — authenticated by external secrets, not user session
 const SYSTEM_ROUTES = [
   "/api/webhooks/",
@@ -28,6 +28,8 @@ const SYSTEM_ROUTES = [
   // containing a dot.
   "/api/missive-sidebar/",
   "/api/missive/",
+  // Private Solomon confirms link authenticates itself (fragment token / JWT).
+  "/api/solomon-confirms/",
 ];
 
 // Role-based route access

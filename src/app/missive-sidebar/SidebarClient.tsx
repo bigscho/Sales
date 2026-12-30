@@ -511,18 +511,31 @@ function Notes({
 }) {
   const [value, setValue] = useState(card.notes ?? "");
   const [saved, setSaved] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const focused = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latest = useRef(value);
   latest.current = value;
+  const expected = useRef(card.notes ?? "");
+
+  useEffect(() => {
+    if (dirty || focused.current) return;
+    setValue(card.notes ?? "");
+    expected.current = card.notes ?? "";
+  }, [card.notes, dirty]);
 
   const save = useCallback(async () => {
     if (!card.itemId) return;
-    if ((card.notes ?? "") === latest.current) return;
-    await onAction(card.itemId, { notes: latest.current });
+    if ((expected.current ?? "") === latest.current) {
+      setDirty(false);
+      return;
+    }
+    await onAction(card.itemId, { notes: latest.current, expectedNotes: expected.current });
+    expected.current = latest.current;
+    setDirty(false);
     setSaved(true);
     setTimeout(() => setSaved(false), 1500);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [card.itemId, card.notes]);
+  }, [card.itemId, onAction]);
 
   useEffect(() => () => {
     if (timer.current) clearTimeout(timer.current);
@@ -545,12 +558,19 @@ function Notes({
           color: "var(--missive-text-color-a)",
           resize: "vertical",
         }}
+        onFocus={() => {
+          focused.current = true;
+        }}
         onChange={(e) => {
           setValue(e.target.value);
+          setDirty(true);
           if (timer.current) clearTimeout(timer.current);
           timer.current = setTimeout(() => void save(), 800);
         }}
-        onBlur={() => void save()}
+        onBlur={() => {
+          focused.current = false;
+          void save();
+        }}
       />
       {saved && (
         <span style={{ ...S.green, position: "absolute", right: 6, top: 4, fontSize: 11 }}>
@@ -869,6 +889,14 @@ function DemoCard({
                 title={card.solomonOwned ? "Solomon called and confirmed this prospect" : "Mia called and confirmed this prospect"}
               >
                 Mark Confirmed
+              </button>
+            )}
+            {card.itemId && confirmed && (
+              <button
+                style={S.btn}
+                onClick={() => void act(card.itemId!, { confirmStatus: "pending", confirmSource: "sidebar" })}
+              >
+                Undo confirmed
               </button>
             )}
             {mode === "today" && onNoShow && !confirmed && (
@@ -1375,11 +1403,16 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
     }, 60_000);
     const clock = setInterval(() => setNow(new Date()), 60_000);
     const onFocus = () => loadAll();
+    const onVis = () => {
+      if (document.visibilityState === "visible") loadAll();
+    };
     window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVis);
     return () => {
       clearInterval(demos);
       clearInterval(clock);
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVis);
     };
   }, [loadConfirms, loadToday, loadAll]);
   useEffect(() => {
@@ -2030,6 +2063,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
                 ? "Your demos for today and the next demo day. Log calls and mark confirmed here."
                 : "Mia: do not call these. Solomon is confirming his own demos during this experiment."}
             </div>
+            <CopySolomonLink api={api} />
           </div>
           <div style={{ marginBottom: 6 }}>
             <b>Today · {today ? dayHeading(today.day) : "…"}</b>{" "}
@@ -2250,6 +2284,52 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
           Refresh
         </button>
       </div>
+    </div>
+  );
+}
+
+function CopySolomonLink({ api }: { api: Api }) {
+  const [msg, setMsg] = useState<string | null>(null);
+  const [fallback, setFallback] = useState<string | null>(null);
+
+  const copy = async () => {
+    setMsg(null);
+    setFallback(null);
+    try {
+      const data = await api<{ url: string }>("/api/missive-sidebar/solomon-link");
+      const url = data.url;
+      try {
+        missiveCopy(url);
+        setMsg("Copied Solomon's link.");
+      } catch {
+        setFallback(url);
+      }
+      try {
+        await navigator.clipboard?.writeText(url);
+      } catch {
+        setFallback(url);
+      }
+      if (!navigator.clipboard) setFallback(url);
+    } catch {
+      setMsg("Could not get Solomon's link.");
+    }
+  };
+
+  return (
+    <div style={{ marginTop: 6 }}>
+      <button style={S.btn} onClick={() => void copy()}>
+        Copy Solomon&apos;s link
+      </button>
+      {msg && <div style={{ ...S.muted, marginTop: 4 }}>{msg}</div>}
+      {fallback && (
+        <input
+          readOnly
+          value={fallback}
+          onFocus={(e) => e.currentTarget.select()}
+          style={{ ...S.input, marginTop: 4 }}
+          aria-label="Solomon's private confirms link"
+        />
+      )}
     </div>
   );
 }
