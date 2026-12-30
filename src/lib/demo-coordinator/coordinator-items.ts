@@ -174,6 +174,47 @@ export async function upsertConfirmItems(items: LiveDemoDisplay[]): Promise<void
   }
 }
 
+/**
+ * Create confirm rows that do not exist yet. An existing row is left exactly
+ * as it is, including groupId, calendarLabel, and verifiedDemoAt.
+ */
+export async function createMissingConfirmItems(items: LiveDemoDisplay[]): Promise<void> {
+  for (const item of items) {
+    const listDateEt = item.demoDateEt;
+    const existing = await prisma.demoCoordinatorItem.findUnique({
+      where: {
+        kind_sourceKey_listDateEt: { kind: "confirm", sourceKey: item.sourceKey, listDateEt },
+      },
+      select: { id: true },
+    });
+    if (existing) continue;
+    try {
+      await prisma.demoCoordinatorItem.create({
+        data: {
+          kind: "confirm",
+          sourceKey: item.sourceKey,
+          listDateEt,
+          addedBy: "sync",
+          bookingId: item.bookingId,
+          demoDate: new Date(item.demoDate),
+          prospectName: item.prospectName,
+          prospectEmail: item.prospectEmail,
+          prospectPhone: item.prospectPhone,
+          listingAddress: item.listingAddress,
+          addressKind: item.addressKind,
+          closerName: item.closerName,
+          calendarLabel: item.calendarLabel,
+          groupId: item.groupId,
+        },
+      });
+    } catch (err) {
+      // A concurrent create won the race. Leave that row untouched.
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") continue;
+      throw err;
+    }
+  }
+}
+
 // === Reschedule items ===
 
 export interface RescheduleUpsertInput {

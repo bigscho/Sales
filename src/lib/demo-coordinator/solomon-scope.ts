@@ -4,7 +4,9 @@
 // text can still be updated from his page.
 
 import { prisma } from "@/lib/db";
-import { getDemosPayload, resolveDayParam } from "./sidebar-data";
+import { getDemosPayload } from "./sidebar-data";
+import { etDateString } from "./et-days";
+import { resolveSolomonNextDay } from "./solomon-confirms-data";
 import { isSolomonOwnedDemo, solomonExperimentEnabled } from "./solomon-experiment";
 
 export async function coordinatorItemIsSolomonOwned(item: {
@@ -28,11 +30,11 @@ export async function coordinatorItemIsSolomonOwned(item: {
     }
   }
   const now = new Date();
-  const today = await resolveDayParam("today", now);
-  const next = await resolveDayParam("next", now);
+  const today = etDateString(now);
+  const next = await resolveSolomonNextDay(now);
   const [todayPayload, nextPayload] = await Promise.all([
-    getDemosPayload(today.ymd, today, now),
-    getDemosPayload(next.ymd, next, now),
+    getDemosPayload(today, { mode: "today", skippedDays: [] }, now),
+    getDemosPayload(next.ymd, { mode: "date", skippedDays: [] }, now),
   ]);
   return [...todayPayload.items, ...nextPayload.items].some(
     (card) => card.solomonOwned && (card.itemId === item.id || card.sourceKey === item.sourceKey)
