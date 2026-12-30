@@ -275,3 +275,17 @@ test("empty body after sanitize → failed row, no send", async () => {
   assert.deepEqual(r, { status: 200, body: { sent: false, reason: "empty_body" } });
   assert.equal(h.sends.length, 0);
 });
+
+test("conflicting group and direct destinations never send a reply", async () => {
+  for (const source of ["database", "payload", "history"]) {
+    const h = harness();
+    h.groups.set("dm:test", { internal: false, prospectPhone: "+12025550123" });
+    if (source === "database") h.deps.db.findGroupByConversation = async () => false;
+    if (source === "payload") h.conversationMap.set("conv-1", "dm:test");
+    h.scanMessages = [{ references: ["sb-group:dm:test"] }, { references: ["sb-group:grp1"] }];
+    const body = source === "history" ? payload({ message: { id: "m", body: "hi", references: [] } }) : payload();
+    const result = await processMissiveOutgoing(body, h.deps);
+    assert.deepEqual(result.body, { sent: false, reason: "no_group" });
+    assert.equal(h.sends.length, 0);
+  }
+});

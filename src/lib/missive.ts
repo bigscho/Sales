@@ -159,6 +159,9 @@ export async function postCustomChannelMessage(
 }
 
 export interface MissiveMessageSummary {
+  delivered_at?: number;
+  preview?: string;
+  sender?: string;
   id?: string;
   type?: string | null;
   external_id?: string | null;
@@ -173,6 +176,7 @@ export interface MissiveAddressField {
 }
 
 export interface MissiveMessageDetail {
+  delivered_at?: number;
   id?: string;
   subject?: string | null;
   preview?: string | null;
@@ -252,6 +256,7 @@ export async function getMissiveMessage(
   const msg = Array.isArray(raw) ? raw[0] : raw;
   if (!msg || typeof msg !== "object") return null;
   return {
+    delivered_at: typeof msg.delivered_at === "number" ? msg.delivered_at : undefined,
     id: typeof msg.id === "string" ? msg.id : undefined,
     subject: typeof msg.subject === "string" ? msg.subject : null,
     preview: typeof msg.preview === "string" ? msg.preview : null,
@@ -322,11 +327,14 @@ export async function getConversationMessages(
     return [];
   }
   const data = (await res.json().catch(() => null)) as {
-    messages?: Array<MissiveMessageSummary & { type?: unknown; to_fields?: unknown; cc_fields?: unknown }>;
+    messages?: Array<MissiveMessageSummary & { type?: unknown; from_field?: unknown; to_fields?: unknown; cc_fields?: unknown }>;
   } | null;
   if (!Array.isArray(data?.messages)) return [];
   return data.messages.map((m) => ({
     id: m.id,
+    delivered_at: m.delivered_at,
+    preview: m.preview,
+    sender: normalizeAddressField(m.from_field)?.address || undefined,
     type: typeof m.type === "string" ? m.type : null,
     external_id: m.external_id ?? null,
     references: m.references ?? null,
@@ -602,4 +610,13 @@ export async function setConversationLabelsBatch(
     }
   }
   return results;
+}
+
+/** Never remove a parent on a failed read or a merged conversation. */
+export async function getSharedLabelIds(id: string): Promise<string[] | null> {
+  const res = await missiveFetch(`/conversations/${encodeURIComponent(id)}`, { method: "GET" }, process.env, fetch);
+  if (!res.ok) return null;
+  const data = await res.json() as { conversations?: { id: string; shared_labels?: { id: string }[] }[] };
+  const conv = data.conversations?.find(c => c.id === id);
+  return conv?.shared_labels?.map(l => l.id) ?? null;
 }

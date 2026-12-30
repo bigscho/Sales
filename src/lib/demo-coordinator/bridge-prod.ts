@@ -17,7 +17,13 @@ import {
   type BridgeResult,
   type SendbluePayloadLike,
 } from "./sendblue-bridge";
-import { bookingPhoneFilters, canonicalSourceKey } from "./keys";
+import { recordInboundOptOut } from "@/lib/confirmations/opt-out";
+import { scheduledDemos } from "./routing-prod";
+import { activeDemo, type ScheduledDemo } from "./routing";
+import { prepareHistory, textDemo, textReason, type DirectRoute } from "./text-routing";
+import { prodEmailFilterLookups } from "./email-filter-prod";
+import { isDemoClient } from "./email-filter";
+import { normalizePhone10 } from "./keys";
 import { catchUpMissedTexts, catchupSince, type CatchupMessage, type CatchupResult } from "./bridge-catchup";
 import { listMessages, SENDBLUE_LINE } from "@/lib/sendblue";
 import {
@@ -32,89 +38,54 @@ import {
   pickLeadName,
 } from "./thread-title";
 import { updateConversationSubjects } from "@/lib/missive";
-import { groupLookupPhones, resolveTextThreadProspectName } from "./group-booking";
-import { preferProspectDisplayName } from "./prospect-name";
-import { prospectPhonesFromGroup } from "./team-phones";
+import { groupLookupPhones } from "./group-booking";
 import { sameDayRescheduleLabelIds, withMiaInboxParent } from "./missive-labels";
 
 const HOOK_BUDGET_MS = 5000;
 
-const bookingSelect = {
-  id: true,
-  prospectName: true,
-  prospectEmail: true,
-  prospectPhone: true,
-  demoDate: true,
-  demo: { select: { closer: { select: { name: true } } } },
-} as const;
-
-async function bookingForGroup(groupId: string) {
-  const group = await prisma.sendblueGroup.findUnique({
-    where: { groupId },
-    select: { bookingId: true, prospectPhone: true, participants: true },
-  });
-  if (!group) {
-    return {
-      group: null,
-      booking: null,
-      itemName: null as string | null,
-      prospectPhone: null as string | null,
-      closerName: null as string | null,
-    };
+function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, DirectRoute>()): BridgeDeps {
+  // One candidate snapshot per webhook or catch-up batch.
+  const now = new Date();
+  let snapshot: Promise<ScheduledDemo[]> | undefined;
+  const linked = new Map<string, ScheduledDemo>();
+  const reasons = new Map<string, string>();
+  const lookups = prodEmailFilterLookups();
+  function title(groupId: string) {
+    const { name, demoDate, closerName } = linked.get(groupId)!;
+    return formatSendblueThreadTitle(pickLeadName(name), { demoDate, closerName });
   }
-  let booking = group.bookingId
-    ? await prisma.booking.findUnique({
-        where: { id: group.bookingId },
-        select: bookingSelect,
-      })
-    : null;
-  const phones = groupLookupPhones(group);
-  if (!booking && phones.length > 0) {
-    booking = await prisma.booking.findFirst({
-      where: {
-        supersededAt: null,
-        OR: phones.flatMap(bookingPhoneFilters),
-        demoDate: { gte: new Date(Date.now() - 14 * 24 * 60 * 60 * 1000) },
-      },
-      orderBy: { demoDate: "desc" },
-      select: bookingSelect,
-    });
-  }
-  let itemName: string | null = null;
-  let itemCloser: string | null = null;
-  try {
-    const item = await prisma.demoCoordinatorItem.findFirst({
-      where: { groupId },
-      orderBy: { updatedAt: "desc" },
-      select: { prospectName: true, closerName: true },
-    });
-    itemName = item?.prospectName ?? null;
-    itemCloser = item?.closerName ?? null;
-  } catch {
-    itemName = null;
-  }
-  const prospectPhone = booking?.prospectPhone || phones[0] || null;
-  return {
-    group,
-    booking,
-    itemName,
-    prospectPhone,
-    closerName: booking?.demo?.closer?.name ?? itemCloser,
-  };
-}
-
-function prodDeps(): BridgeDeps {
   return {
     enabled: () => missiveEnabled(),
-    now: () => new Date(),
+    now: () => now,
     async isDemoLinked(groupId) {
-      const { booking } = await bookingForGroup(groupId);
-      if (booking) return true;
-      const item = await prisma.demoCoordinatorItem.findFirst({
-        where: { groupId },
+      const dm = direct.get(groupId);
+      if (!dm && groupId.startsWith("dm:")) return false;
+      const group = dm ? null : await prisma.sendblueGroup.findUnique({ where: { groupId } });
+      if (!dm && (!group || group.internal)) return false;
+      const phones = dm ? [normalizePhone10(dm.phone)!] : groupLookupPhones(group!);
+      snapshot ??= scheduledDemos(now);
+      const demo = textDemo(await snapshot, groupId, group?.bookingId ?? null, phones, now);
+      if (!demo || await isDemoClient(demo, lookups)) return false;
+      const open = !demo.openRequest && await prisma.demoCoordinatorItem.findFirst({
+        where: { kind: "reschedule", groupId, rebookedAt: null, createdAt: { gte: new Date(+now - 14 * 86400000) } },
         select: { id: true },
       });
-      return !!item;
+      linked.set(groupId, open ? { ...demo, openRequest: true } : demo);
+      return true;
+    },
+    async relevant(groupId, message) {
+      const at = message.date_sent ? Date.parse(message.date_sent) : +now;
+      // A bare answer to an outbound promotion needs the same context on
+      // the live path and the catch-up path. History is already loaded on cron.
+      const messages = !history.length && !message.is_outbound && String(message.content || "").length < 80
+        ? await listMessages(100).catch(() => []) : history;
+      const previous = messages.filter(m => m.group_id === groupId && m.is_outbound && m.date_sent &&
+        Date.parse(m.date_sent) < at && at - Date.parse(m.date_sent) < 7 * 86400000)
+        .sort((a, b) => Date.parse(b.date_sent!) - Date.parse(a.date_sent!))[0];
+      const reason = textReason(linked.get(groupId)!, message, now, String(previous?.content || ""));
+      if (!reason) return false;
+      reasons.set(groupId, reason);
+      return true;
     },
     db: {
       async findOutboundByHandle(handle) {
@@ -167,10 +138,15 @@ function prodDeps(): BridgeDeps {
           .catch(() => {});
       },
       async upsertConversation(groupId) {
+        const dm = direct.get(groupId);
+        const route = {
+          demoKey: linked.get(groupId)!.key, routeReason: reasons.get(groupId), routedAt: now,
+          directPhone: dm?.phone, directLine: dm?.line,
+        };
         return prisma.missiveConversation.upsert({
           where: { groupId },
-          create: { groupId },
-          update: {},
+          create: { groupId, ...route },
+          update: route,
           select: { missiveConversationId: true },
         });
       },
@@ -180,15 +156,7 @@ function prodDeps(): BridgeDeps {
           data: { missiveConversationId: conversationId },
         });
         try {
-          const { booking, itemName, closerName } = await bookingForGroup(groupId);
-          const subject = formatSendblueThreadTitle(
-            pickLeadName(
-              preferProspectDisplayName(booking?.prospectName, itemName),
-              booking?.prospectName,
-              itemName
-            ),
-            { demoDate: booking?.demoDate, closerName }
-          );
+          const subject = title(groupId);
           if (subject) await updateConversationSubjects([{ id: conversationId, subject }]);
         } catch {
           // Title backfill is best-effort; the mapping itself already saved.
@@ -196,61 +164,35 @@ function prodDeps(): BridgeDeps {
       },
     },
     async threadMeta(groupId) {
-      try {
-        const { booking, itemName, prospectPhone, closerName } = await bookingForGroup(groupId);
-        const leadName = pickLeadName(
-          preferProspectDisplayName(booking?.prospectName, itemName),
-          booking?.prospectName,
-          itemName
-        );
-        const subject = formatSendblueThreadTitle(leadName, {
-          demoDate: booking?.demoDate,
-          closerName,
-        });
-        const labelIds: string[] = [];
-        if (booking) {
-          const demoEt = etDateString(booking.demoDate);
-          const todayEt = etDateString(new Date());
-          if (demoEt === todayEt && process.env.MISSIVE_LABEL_TODAYS_DEMOS_ID) {
-            labelIds.push(process.env.MISSIVE_LABEL_TODAYS_DEMOS_ID);
-          } else if (
-            demoEt === shiftYmd(todayEt, 1) &&
-            process.env.MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID
-          ) {
-            // Approximation of Next Demo Day for brand-new threads; the 10-min
-            // cron reconciles weekend gaps.
-            labelIds.push(process.env.MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID);
-          }
+      const demo = linked.get(groupId)!;
+      const labelIds: string[] = [];
+      if (activeDemo(demo, now)) {
+        const day = etDateString(demo.demoDate);
+        const today = etDateString(now);
+        if (day === today && process.env.MISSIVE_LABEL_TODAYS_DEMOS_ID) {
+          labelIds.push(process.env.MISSIVE_LABEL_TODAYS_DEMOS_ID);
+        } else if (day === shiftYmd(today, 1) && process.env.MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID) {
+          labelIds.push(process.env.MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID);
         }
-        return {
-          fromName: leadName,
-          prospectPhone,
-          closerName,
-          subject,
-          labelIds: withMiaInboxParent(labelIds),
-        };
-      } catch {
-        return { fromName: null, prospectPhone: null, closerName: null, subject: null, labelIds: [] };
       }
+      return {
+        fromName: demo.name,
+        prospectPhone: demo.phone,
+        closerName: demo.closerName,
+        subject: title(groupId),
+        labelIds: withMiaInboxParent(labelIds.length ? labelIds : [process.env.MISSIVE_LABEL_MIA_INBOX_ID]),
+      };
     },
     post: (opts) => postCustomChannelMessage(opts),
     async onRescheduleIntent(intent, groupId, conversationId) {
-      const { booking, itemName, prospectPhone, group } = await bookingForGroup(groupId);
-      const fallbackPhone = prospectPhone || prospectPhonesFromGroup(group || {})[0] || null;
+      const demo = linked.get(groupId)!;
       await upsertRescheduleItem({
-        sourceKey: canonicalSourceKey(
-          booking ? { bookingId: booking.id } : { sendblueGroupId: groupId }
-        ),
-        bookingId: booking?.id ?? null,
-        demoDate: booking?.demoDate ?? null,
-        prospectName: resolveTextThreadProspectName({
-          bookingName: booking?.prospectName,
-          itemName,
-          prospectPhone: booking?.prospectPhone ?? fallbackPhone,
-          fallbackPhone,
-        }),
-        prospectEmail: booking?.prospectEmail ?? null,
-        prospectPhone: booking?.prospectPhone ?? fallbackPhone,
+        sourceKey: demo.key,
+        bookingId: demo.key.startsWith("booking:") ? demo.key.slice(8) : null,
+        demoDate: demo.demoDate,
+        prospectName: demo.name,
+        prospectEmail: demo.email,
+        prospectPhone: demo.phone,
         groupId,
         rescheduleReason: "keyword",
         source: "text",
@@ -297,10 +239,19 @@ export async function runBridgeCatchup(now = new Date()): Promise<CatchupResult 
   try {
     const cfg = internalGroupConfigFromEnv();
     if (cfg.error) return null; // cannot tell coaching chats apart; fail closed
+    const { history, direct } = prepareHistory(await listMessages(window.maxMessages) as CatchupMessage[]);
+    for (const message of history) {
+      const dm = direct.get(message.group_id!);
+      if (!dm || message.is_outbound || !message.date_sent || new Date(message.date_sent) < window.since) continue;
+      await recordInboundOptOut({
+        fromNumber: dm.phone, groupId: message.group_id, optedOut: message.opted_out,
+        content: typeof message.content === "string" ? message.content : null,
+      });
+    }
     return await catchUpMissedTexts(
       {
         now: () => now,
-        listMessages: async () => (await listMessages(window.maxMessages)) as CatchupMessage[],
+        listMessages: async () => history,
         async alreadyForwarded(handles) {
           const rows = await prisma.missiveForwardedMessage.findMany({
             where: { sendblueHandle: { in: handles } },
@@ -310,6 +261,7 @@ export async function runBridgeCatchup(now = new Date()): Promise<CatchupResult 
         },
         async ensureGroup(m) {
           const groupId = m.group_id!;
+          if (direct.has(groupId)) return false;
           const existing = await prisma.sendblueGroup.findUnique({ where: { groupId } });
           const explicit = Array.isArray(m.participants) && m.participants.length > 0;
           const participants = explicit ? m.participants! : [];
@@ -339,7 +291,7 @@ export async function runBridgeCatchup(now = new Date()): Promise<CatchupResult 
           }
           return false;
         },
-        bridge: prodDeps(),
+        bridge: prodDeps(history, direct),
       },
       { since: window.since }
     );
@@ -348,5 +300,3 @@ export async function runBridgeCatchup(now = new Date()): Promise<CatchupResult 
     return null;
   }
 }
-
-export { bookingForGroup };

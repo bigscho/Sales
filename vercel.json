@@ -1,4 +1,5 @@
 {
+  "git": { "deploymentEnabled": { "fix/booked-demo-inbox": false } },
   "buildCommand": "npm run build",
   "crons": [
     {

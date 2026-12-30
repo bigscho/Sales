@@ -7,7 +7,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { sendGroupMessage } from "@/lib/sendblue";
+import { sendGroupMessage, sendMessage } from "@/lib/sendblue";
 import { isRecipientOptedOut } from "@/lib/confirmations/opt-out";
 import { getConversationMessages } from "@/lib/missive";
 import {
@@ -48,12 +48,16 @@ function prodDeps(): MissiveWebhookDeps {
         });
       },
       async findGroupByConversation(conversationId) {
-        const row = await prisma.missiveConversation.findFirst({
-          where: { missiveConversationId: conversationId },
+        const rows = await prisma.missiveConversation.findMany({
+          where: { missiveConversationId: conversationId }, select: { groupId: true }, take: 2,
         });
-        return row?.groupId ?? null;
+        return rows.length > 1 ? false : rows[0]?.groupId ?? null;
       },
       async getGroup(groupId) {
+        if (groupId.startsWith("dm:")) {
+          const row = await prisma.missiveConversation.findUnique({ where: { groupId } });
+          return row?.directPhone && row.directLine ? { internal: false, prospectPhone: row.directPhone } : null;
+        }
         const row = await prisma.sendblueGroup.findUnique({
           where: { groupId },
           select: { internal: true, prospectPhone: true },
@@ -82,7 +86,12 @@ function prodDeps(): MissiveWebhookDeps {
       },
     },
     isOptedOut: (phone, groupId) => isRecipientOptedOut(phone, groupId),
-    sendGroupMessage: (opts) => sendGroupMessage(opts),
+    async sendGroupMessage(opts) {
+      if (!opts.groupId.startsWith("dm:")) return sendGroupMessage(opts);
+      const row = await prisma.missiveConversation.findUnique({ where: { groupId: opts.groupId } });
+      if (!row?.directPhone || !row.directLine) throw new Error("missing_direct_route");
+      return sendMessage({ number: row.directPhone, fromNumber: row.directLine, content: opts.content });
+    },
     fetchConversationMessages: (conversationId) => getConversationMessages(conversationId),
   };
 }

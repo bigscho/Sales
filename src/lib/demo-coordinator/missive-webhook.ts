@@ -38,7 +38,7 @@ export interface MissiveWebhookDeps {
         sendblueMessageHandle?: string;
       }
     ): Promise<void>;
-    findGroupByConversation(conversationId: string): Promise<string | null>;
+    findGroupByConversation(conversationId: string): Promise<string | null | false>; // false = merged destinations
     /** null = unknown group. */
     getGroup(groupId: string): Promise<{ internal: boolean; prospectPhone: string | null } | null>;
     saveConversationId(groupId: string, conversationId: string): Promise<void>;
@@ -124,42 +124,37 @@ async function resolveGroupId(
   payload: ParsedPayload,
   deps: MissiveWebhookDeps
 ): Promise<string | null> {
-  // (a) Stored mapping.
+  // A merged conversation can refer to multiple recipients or sending
+  // lines. Never choose a destination by database or message ordering.
   const mapped = await deps.db.findGroupByConversation(payload.conversationId);
-  if (mapped) return mapped;
-
-  // (b) sb-group reference on the message itself; verify the group exists.
-  for (const ref of payload.references) {
-    if (ref.startsWith(SB_GROUP_PREFIX)) {
-      const groupId = ref.slice(SB_GROUP_PREFIX.length);
-      if (groupId && (await deps.db.getGroup(groupId))) {
-        await deps.db.saveConversationId(groupId, payload.conversationId);
-        return groupId;
+  if (mapped === false) return null;
+  const ids = new Set<string>();
+  function collect(refs: string[]) {
+    for (const ref of refs) {
+      if (ref.startsWith(SB_GROUP_PREFIX) && ref.length > SB_GROUP_PREFIX.length) {
+        ids.add(ref.slice(SB_GROUP_PREFIX.length));
       }
     }
   }
-
-  // (c) Scan the conversation's messages (handles merged Missive conversations).
+  if (mapped) ids.add(mapped);
+  collect(payload.references);
+  if (mapped) return ids.size === 1 ? mapped : null;
   try {
-    const messages = await deps.fetchConversationMessages(payload.conversationId);
-    for (const m of messages) {
-      for (const ref of m.references || []) {
-        if (ref.startsWith(SB_GROUP_PREFIX)) {
-          const groupId = ref.slice(SB_GROUP_PREFIX.length);
-          if (groupId && (await deps.db.getGroup(groupId))) {
-            await deps.db.saveConversationId(groupId, payload.conversationId);
-            return groupId;
-          }
+    if (!ids.size) {
+      const messages = await deps.fetchConversationMessages(payload.conversationId);
+      for (const m of messages) {
+        collect(m.references || []);
+        if (m.external_id?.startsWith(SB_MSG_PREFIX)) {
+          const id = await deps.db.groupForForwardedHandle(m.external_id.slice(SB_MSG_PREFIX.length));
+          if (id) ids.add(id);
         }
+        if (ids.size > 1) return null;
       }
-      const ext = m.external_id;
-      if (ext && ext.startsWith(SB_MSG_PREFIX)) {
-        const groupId = await deps.db.groupForForwardedHandle(ext.slice(SB_MSG_PREFIX.length));
-        if (groupId) {
-          await deps.db.saveConversationId(groupId, payload.conversationId);
-          return groupId;
-        }
-      }
+    }
+    const [id] = ids;
+    if (ids.size === 1 && await deps.db.getGroup(id)) {
+      await deps.db.saveConversationId(id, payload.conversationId);
+      return id;
     }
   } catch (err) {
     console.error(

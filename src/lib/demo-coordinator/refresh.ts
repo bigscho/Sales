@@ -4,6 +4,11 @@
 // channels, so this cron (plus the inline hooks) is what keeps labels truthful
 // — including removing yesterday's Same-Day Reschedules label after midnight ET.
 
+import { activeDemo } from "./routing";
+import { scheduledDemos } from "./routing-prod";
+import { isDemoClient } from "./email-filter";
+import { prodEmailFilterLookups } from "./email-filter-prod";
+import { reconcileDemoEmails } from "./email-lifecycle-prod";
 import { prisma } from "@/lib/db";
 import {
   discoverConversationsForGroups,
@@ -125,6 +130,11 @@ async function linkActiveDemoConversations(today: string, nextDemoDay: string): 
     itemGroupIds,
     mappedConversationIds,
   });
+  const unmapped = await prisma.missiveConversation.findMany({
+    where: { missiveConversationId: null, routedAt: { gte: new Date(Date.now() - 7 * 86400000) } },
+    select: { groupId: true },
+  });
+  for (const row of unmapped) if (!missing.includes(row.groupId)) missing.push(row.groupId);
   if (missing.length === 0) return 0;
   const handleEntries = await Promise.all(
     missing.map(async (groupId) => {
@@ -213,40 +223,37 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
     await linkActiveDemoConversations(today, nextDemoDay);
     const conversations = await prisma.missiveConversation.findMany({
       where: { missiveConversationId: { not: null } },
-      select: { groupId: true, missiveConversationId: true },
+      select: { groupId: true, missiveConversationId: true, demoKey: true, routedAt: true },
     });
     if (conversations.length > 0) {
       const groupIds = conversations.map((c) => c.groupId);
 
-      // Demo day per group: explicit booking link first, confirm item fallback.
-      const groups = await prisma.sendblueGroup.findMany({
-        where: { groupId: { in: groupIds } },
-        select: { groupId: true, bookingId: true },
-      });
-      const bookingIds = groups.map((g) => g.bookingId).filter((b): b is string => !!b);
-      const bookings = bookingIds.length
-        ? await prisma.booking.findMany({
-            where: { id: { in: bookingIds } },
-            select: { id: true, demoDate: true, supersededAt: true },
-          })
-        : [];
-      const demoDayByBooking = new Map(
-        bookings.filter((b) => !b.supersededAt).map((b) => [b.id, etDateString(b.demoDate)])
-      );
-      const itemDays = await prisma.demoCoordinatorItem.findMany({
-        where: { kind: "confirm", groupId: { in: groupIds }, listDateEt: { gte: today } },
-        select: { groupId: true, listDateEt: true },
-        orderBy: { listDateEt: "asc" },
-      });
+      const [groups, demos] = await Promise.all([
+        prisma.sendblueGroup.findMany({
+          where: { groupId: { in: groupIds }, internal: false },
+          select: { groupId: true, bookingId: true },
+        }),
+        scheduledDemos(now),
+      ]);
+      const byGroup = new Map(groups.map(g => [g.groupId, g]));
+      const byKey = new Map(demos.map(d => [d.key, d]));
+      const verified = new Map(demos.filter(d => d.groupId).map(d => [d.groupId, d]));
+      const lookups = prodEmailFilterLookups();
+      const clients = new Map<string, boolean>();
       const demoDayByGroup = new Map<string, string>();
-      for (const g of groups) {
-        const viaBooking = g.bookingId ? demoDayByBooking.get(g.bookingId) : undefined;
-        if (viaBooking) demoDayByGroup.set(g.groupId, viaBooking);
-      }
-      for (const item of itemDays) {
-        if (item.groupId && !demoDayByGroup.has(item.groupId)) {
-          demoDayByGroup.set(item.groupId, item.listDateEt);
-        }
+      const recent = new Set<string>();
+      for (const conv of conversations) {
+        const group = byGroup.get(conv.groupId);
+        if (!group && !conv.groupId.startsWith("dm:")) continue;
+        const demo = verified.get(conv.groupId) ?? byKey.get(conv.demoKey || "") ?? byKey.get("booking:" + group?.bookingId);
+        if (!demo || (!activeDemo(demo, now) && !demo.openRequest)) continue;
+        const day = etDateString(demo.demoDate);
+        const newActivity = conv.routedAt && +now - +conv.routedAt < 24 * 3600000;
+        if (day !== today && day !== nextDemoDay && !newActivity && !demo.openRequest) continue;
+        if (!clients.has(demo.key)) clients.set(demo.key, !!await isDemoClient(demo, lookups));
+        if (clients.get(demo.key)) continue;
+        if (activeDemo(demo, now)) demoDayByGroup.set(conv.groupId, day);
+        if (newActivity || demo.openRequest) recent.add(conv.groupId);
       }
 
       // Open same-day reschedules per group.
@@ -271,6 +278,7 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
         // Demo Emails threads are not in this SendBlue conversation table.
         const { add, remove } = coordinatorConversationLabelUpdate({
           demoDay,
+          hasActivity: recent.has(conv.groupId),
           today,
           nextDemoDay,
           hasOpenReschedule: openRescheduleGroups.has(conv.groupId),
@@ -301,6 +309,12 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
         }
       }
     }
+  }
+
+  try {
+    await reconcileDemoEmails(now);
+  } catch {
+    errors.push("demo_email_reconciliation_failed");
   }
 
   await prisma.syncLog.create({

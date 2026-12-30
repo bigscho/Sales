@@ -106,6 +106,7 @@ export async function sendGroupMessage(opts: SendGroupOptions): Promise<SendResu
  * Send a 1:1 message (ops alerts / diagnostics). Not the prospect path.
  */
 export async function sendMessage(opts: {
+  fromNumber?: string;
   number: string;
   content: string;
   mediaUrl?: string;
@@ -117,7 +118,7 @@ export async function sendMessage(opts: {
   }
   const body: Record<string, unknown> = { number: opts.number, content: opts.content };
   if (opts.mediaUrl) body.media_url = opts.mediaUrl;
-  if (SENDBLUE_LINE) body.from_number = SENDBLUE_LINE;
+  if (opts.fromNumber || SENDBLUE_LINE) body.from_number = opts.fromNumber || SENDBLUE_LINE;
 
   const res = await fetch(`${BASE}/api/send-message`, {
     method: "POST",

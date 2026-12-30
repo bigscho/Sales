@@ -22,6 +22,10 @@ import {
   type IncomingEmail,
 } from "./email-filter";
 
+function scheduled(p: BookedProspect) {
+  return { ...p, key: p.name, demoDate: new Date(Date.now() + 3600000), status: "pending", openRequest: false };
+}
+
 const prospects: BookedProspect[] = [
   { name: "Jane Doe", email: "jane@example.com", phone: "4258706396" },
   { name: "John Smith", email: "john@brokerage.com", phone: "3135550199" },
@@ -31,7 +35,7 @@ function lookups(over: Partial<EmailFilterLookups> = {}): EmailFilterLookups {
   return {
     findClientByEmail: async () => null,
     findClientByName: async () => null,
-    findBookedProspects: async () => prospects,
+    findBookedProspects: async () => prospects.map(scheduled),
     ...over,
   };
 }
@@ -99,7 +103,7 @@ test("existing client on admin@ is hard-excluded even if the name looks familiar
 test("booked prospect email routes to Mia", async () => {
   const d = await decideEmailFilter(mail(), lookups());
   assert.equal(d.action, "route_to_mia");
-  assert.equal(d.reason, "booked_prospect_match");
+  assert.equal(d.reason, "demo_reply");
 });
 
 test("recruiting, billing, newsletters, and internal team mail are skipped", async () => {
@@ -128,25 +132,28 @@ test("recruiting, billing, newsletters, and internal team mail are skipped", asy
   assert.equal(internal.action, "skip_noise");
 });
 
-test("AI triage fallback routes genuine demo doubt and fail-safes on errors", async () => {
+test("AI triage handles ambiguous mail only after linking the demo", async () => {
   const unknown = mail({
     fromEmail: "agent.personal@gmail.com",
     fromName: "Alex Agent",
     subject: "Question about the Grassfed demo",
     preview: "Can we move the call?",
   });
-  const yes = await decideEmailFilter(unknown, lookups(), {
+  const unmatched = await decideEmailFilter(unknown, lookups(), { classifyUnknown: async () => true });
+  assert.equal(unmatched.reason, "no_unique_demo");
+  const ambiguous = mail({ subject: "Question", preview: "Do you need anything from me?" });
+  const yes = await decideEmailFilter(ambiguous, lookups(), {
     classifyUnknown: async () => true,
   });
   assert.equal(yes.action, "route_to_mia");
   assert.equal(yes.usedAi, true);
 
-  const no = await decideEmailFilter(unknown, lookups(), {
+  const no = await decideEmailFilter(ambiguous, lookups(), {
     classifyUnknown: async () => false,
   });
   assert.equal(no.action, "skip");
 
-  const boom = await decideEmailFilter(unknown, lookups(), {
+  const boom = await decideEmailFilter(ambiguous, lookups(), {
     classifyUnknown: async () => {
       throw new Error("timeout");
     },
@@ -316,7 +323,7 @@ test("exact booked-prospect email wins over hiring text in the body, not an SDR 
     { name: "Alim Muhammad", email: "alim@example.com", phone: "3135550100" },
     { name: "Robin Orscheln", email: "robin@example.com", phone: null },
   ];
-  const alimLookups = lookups({ findBookedProspects: async () => alimProspects });
+  const alimLookups = lookups({ findBookedProspects: async () => alimProspects.map(scheduled) });
 
   const signature = await decideEmailFilter(
     mail({
@@ -324,12 +331,12 @@ test("exact booked-prospect email wins over hiring text in the body, not an SDR 
       fromName: "Alim Muhammad",
       subject: "Tomorrow's call",
       preview: "Still on?",
-      body: "We're hiring! Also please DocuSign the contractor agreement.",
+      body: "Still on?\n--\nWe're hiring! Also please DocuSign the contractor agreement.",
     }),
     alimLookups
   );
   assert.equal(signature.action, "route_to_mia");
-  assert.equal(signature.reason, "booked_prospect_match");
+  assert.equal(signature.reason, "demo_reply");
 
   const contract = await decideEmailFilter(
     mail({
@@ -415,7 +422,7 @@ test("Declined demo prospect mail still routes to Mia", async () => {
     lookups({
       findBookedProspects: async () => [
         { name: "Robin Orscheln", email: "robin@example.com", phone: null },
-      ],
+      ].map(scheduled),
     })
   );
   assert.equal(d.action, "route_to_mia");
@@ -540,7 +547,7 @@ test("SDR hiring, contract, and bank-details emails are rejected and not labeled
   const alimProspects: BookedProspect[] = [
     { name: "Alim Muhammad", email: "alim@example.com", phone: "3135550100" },
   ];
-  const alimLookups = lookups({ findBookedProspects: async () => alimProspects });
+  const alimLookups = lookups({ findBookedProspects: async () => alimProspects.map(scheduled) });
   const calls: string[] = [];
   const mutations = {
     label: async (id: string, labelIds: string[]) => {
@@ -683,7 +690,7 @@ test("fail-open on AI/DB error never labels or mutates an unknown human email", 
       throw new Error("timeout");
     },
   });
-  assert.equal(aiFail.reason, "ai_failed");
+  assert.equal(aiFail.reason, "no_unique_demo");
 
   const calls: string[] = [];
   for (const decision of [dbFail, aiFail]) {
@@ -718,7 +725,7 @@ test("automated senders and internal grsfd.ai mail never reach prospect matching
   const booked = lookups({
     findBookedProspects: async () => [
       { name: "Robin Orscheln", email: "robin@example.com", phone: "3135550199" },
-    ],
+    ].map(scheduled),
   });
   const fireflies = await decideEmailFilter(
     mail({
@@ -750,7 +757,7 @@ test("only actionable calendar and Calendly notices route to Mia", async () => {
     findBookedProspects: async () => [
       { name: "Robin Orscheln", email: "robin@example.com", phone: null },
       { name: "Debra Carpluk", email: "debra@example.com", phone: null },
-    ],
+    ].map(scheduled),
   });
   const accepted = await decideEmailFilter(
     mail({
@@ -822,7 +829,7 @@ test("prospect-sent Accepted RSVPs are suppressed and declines and human replies
   const booked = lookups({
     findBookedProspects: async () => [
       { name: "Rich Gailey", email: "rich@gaileyenterprises.com", phone: null },
-    ],
+    ].map(scheduled),
   });
   const accepted = await decideEmailFilter(
     mail({
@@ -856,7 +863,7 @@ test("prospect-sent Accepted RSVPs are suppressed and declines and human replies
     booked
   );
   assert.equal(declined.action, "route_to_mia");
-  assert.equal(declined.reason, "booked_prospect_match");
+  assert.equal(declined.reason, "calendar_cancel");
 
   const human = await decideEmailFilter(
     mail({
@@ -868,14 +875,14 @@ test("prospect-sent Accepted RSVPs are suppressed and declines and human replies
     booked
   );
   assert.equal(human.action, "route_to_mia");
-  assert.equal(human.reason, "booked_prospect_match");
+  assert.equal(human.reason, "demo_reply");
 });
 
 test("SDR subjects skip even when the sender is a booked prospect", async () => {
   const booked = lookups({
     findBookedProspects: async () => [
       { name: "Trainee Kim", email: "kim.geary@coldwellbankermoves.com", phone: null },
-    ],
+    ].map(scheduled),
   });
   const kickoff = await decideEmailFilter(
     mail({
@@ -905,12 +912,12 @@ test("SDR subjects skip even when the sender is a booked prospect", async () => 
       fromName: "Trainee Kim",
       subject: "Tomorrow's call",
       preview: "Still on for the demo?",
-      body: "We're hiring! Please DocuSign the packet in my signature.",
+      body: "Still on for the demo?\n--\nWe're hiring! Please DocuSign the packet in my signature.",
     }),
     booked
   );
   assert.equal(signature.action, "route_to_mia");
-  assert.equal(signature.reason, "booked_prospect_match");
+  assert.equal(signature.reason, "demo_reply");
 });
 
 test("closer phone numbers in a calendar body do not match a prospect", () => {
@@ -1005,7 +1012,7 @@ test("booked prospect match still routes even if the reply mentions a demo video
     { classifyUnknown: async () => false }
   );
   assert.equal(d.action, "route_to_mia");
-  assert.equal(d.reason, "booked_prospect_match");
+  assert.equal(d.reason, "demo_reply");
 });
 
 test("live routing applies Demo Emails and parent Demos together", async () => {

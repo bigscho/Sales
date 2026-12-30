@@ -782,6 +782,11 @@ model ConfirmationOptOut {
 // empty body); it is harvested later via the outgoing webhook, sidebar thread
 // selection, or a bounded conversation scan.
 model MissiveConversation {
+  demoKey               String?
+  routeReason           String?
+  routedAt              DateTime?
+  directPhone           String?
+  directLine            String?
   id                    String   @id @default(cuid())
   groupId               String   @unique // SendblueGroup.groupId
   missiveConversationId String?
@@ -827,6 +832,7 @@ model MissiveOutboundSend {
 // demos persist, and yesterday's reschedules drop off at midnight ET without
 // deletion. sourceKey rules live in src/lib/demo-coordinator/keys.ts.
 model DemoCoordinatorItem {
+  verifiedDemoAt    DateTime? // Last verified by live demo sync, never a manual item
   id                String    @id @default(cuid())
   kind              String // "confirm" | "reschedule"
   sourceKey         String // canonical key — booking:<id> | calendly:<uuid> | gcal:<eventId> | sendblue:<groupId> | manual:<uuid>
@@ -891,4 +897,27 @@ model ReconnectSequence {
   sends           ConfirmationSend[]
 
   @@index([status, callAt])
+}
+
+// Latest inbound decision per managed email conversation. No message content.
+model MissiveDemoEmail {
+  conversationId String @id
+  messageId      String
+  receivedAt     DateTime
+  demoKey        String
+  demoDate       DateTime
+  reason         String
+  kind           String // reply | request | update | tentative | cancel | rejected
+  noticeTime     DateTime?
+  labeled        Boolean @default(false)
+  dirty          Boolean @default(true)
+
+  @@index([labeled, dirty])
+}
+
+// Short-lived only. Re-fetch the original message if booking sync was late.
+model MissiveDemoRetry {
+  messageId      String @id
+  conversationId String
+  receivedAt     DateTime
 }

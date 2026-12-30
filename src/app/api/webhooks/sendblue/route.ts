@@ -48,12 +48,13 @@ export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
 
-    // Only care about inbound messages that carry a group_id
+    // Direct chat addresses come only from authenticated history on the
+    // coordinator refresh. Never create a confirmation group for a direct text.
     const groupId: string | undefined = body.group_id;
     const fromNumber: string | undefined = body.from_number || body.number;
     const isOutbound: boolean = body.is_outbound === true;
 
-    if (!groupId) {
+    if (!groupId || groupId.startsWith("dm:")) {
       return NextResponse.json({ received: true, action: "no_group_ignored" });
     }
 

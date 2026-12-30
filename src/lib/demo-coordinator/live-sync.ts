@@ -24,6 +24,7 @@ import {
   keepCalendlyEvent,
   keepDbOnlyDemo,
   keepGcalEvent,
+  verifiedCalendarDemo,
   listingAddressFromQna,
   matchBooking,
   mergeCalendlyAndGcal,
@@ -44,6 +45,7 @@ const CACHE_TTL_MS = 60_000;
 const INVITEE_CONCURRENCY = 5;
 
 export interface LiveDemoDisplay {
+  verifiedDemo?: boolean;
   sourceKey: string;
   bookingId: string | null;
   calendlyEventUuid: string | null;
@@ -394,6 +396,8 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
   const gcalKept = dedupeGcalAcrossCalendars(gcalRaw.items).filter((ev) =>
     keepGcalEvent(ev, knownGcalBookingEventIds)
   );
+  const verifiedGcal = new Set(gcalKept.filter(verifiedCalendarDemo).map(e => e.eventId));
+  const verifiedCalendly = new Set(calendlyItems.filter(e => e.eventName.trim() && keepCalendlyEvent(e.eventName)).map(e => e.eventUuid));
   const merged = mergeCalendlyAndGcal(calendlyItems, gcalKept, calendlyUuidToGoogleId);
 
   const groups: GroupRowLite[] = await prisma.sendblueGroup.findMany({
@@ -467,6 +471,7 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
       !!live?.demo && ["cancelled", "rescheduled"].includes(live.demo.status);
 
     items.push({
+      verifiedDemo: !!live || verifiedCalendly.has(m.calendlyEventUuid || "") || verifiedGcal.has(m.gcalEventId || ""),
       sourceKey: canonicalSourceKey({
         bookingId: live?.id ?? null,
         calendlyEventUuid: m.calendlyEventUuid,

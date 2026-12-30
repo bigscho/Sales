@@ -514,3 +514,13 @@ test("same-day duplicate flags by email or phone", () => {
   assert.equal(flagged.has(d), true);
   assert.equal(flagged.has(e), false);
 });
+
+test("ordinary introductions and generic calls cannot establish inbox eligibility", async () => {
+  const { verifiedCalendarDemo } = await import("./live-demos");
+  const intro = gcal({ summary: "Casey + Colin Intro", description: "", isCalendly: false });
+  assert.equal(keepGcalEvent(intro, new Set()), false);
+  assert.equal(verifiedCalendarDemo({ ...intro, summary: "Call with Casey" }), false);
+  assert.equal(verifiedCalendarDemo({ ...intro, summary: "Grassfed Demo with Casey" }), true);
+  assert.equal(verifiedCalendarDemo({ ...intro, summary: "Grassfed Demo", status: "tentative" }), false);
+  assert.equal(verifiedCalendarDemo(gcal()), true);
+});

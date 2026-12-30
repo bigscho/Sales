@@ -58,6 +58,7 @@ export interface CoordinatorLabelSyncInput {
   today: string;
   nextDemoDay: string;
   hasOpenReschedule: boolean;
+  hasActivity?: boolean;
   labels: CoordinatorLabelIds;
 }
 
@@ -87,7 +88,7 @@ export function coordinatorConversationLabelUpdate(
     (input.hasOpenReschedule ? add : remove).push(labels.sameDay);
   }
 
-  const keepParent = isToday || isNextDemoDay || input.hasOpenReschedule;
+  const keepParent = isToday || isNextDemoDay || input.hasOpenReschedule || input.hasActivity;
   if (labels.miaInbox) {
     (keepParent ? add : remove).push(labels.miaInbox);
   }

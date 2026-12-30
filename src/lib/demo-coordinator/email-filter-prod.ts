@@ -4,18 +4,19 @@
 
 import { prisma } from "@/lib/db";
 import { htmlToPlainText } from "./text";
-import { hasPromoAddress } from "./promo-filter";
-import { normalizeEmailLower, normalizePhone10 } from "./keys";
+import { scheduledDemos } from "./routing-prod";
+import { HOUR, type ScheduledDemo } from "./routing";
+import { hasPromoAddress, ownReplyText } from "./promo-filter";
+import { normalizeEmailLower } from "./keys";
 import {
   AI_TRIAGE_TIMEOUT_MS,
   buildAiTriagePrompt,
   EMAIL_FILTER_ANTHROPIC_MODEL,
   emailFilterAiKey,
   emailFilterUsesAnthropic,
-  isNonDemoBookedProspect,
+  isCloserInbox,
   parseAiTriageResponse,
   personNameLookupForms,
-  type BookedProspect,
   type ClientRecord,
   type EmailFilterLookups,
   type IncomingEmail,
@@ -30,7 +31,7 @@ import {
 const CLIENT_DEAL_STATUSES = ["closed_won", "held"];
 const CLIENT_PAYMENT_STATUSES = ["succeeded", "partially_refunded"];
 
-export function prodEmailFilterLookups(): EmailFilterLookups {
+export function prodEmailFilterLookups(beforeMigration = false): EmailFilterLookups {
   return {
     async findClientByEmail(email) {
       const normalized = normalizeEmailLower(email);
@@ -99,64 +100,23 @@ export function prodEmailFilterLookups(): EmailFilterLookups {
       }
       return null;
     },
-    async isPromoThread(conversationId) {
-      const messages = await getConversationMessages(conversationId);
-      return messages.some((m) => hasPromoAddress(m.recipients || []));
-    },
-
-    async findBookedProspects(now) {
-      const start = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
-      const end = new Date(now.getTime() + 45 * 24 * 60 * 60 * 1000);
-      const recentCancel = new Date(now.getTime() - 48 * 60 * 60 * 1000);
-      const [bookings, items] = await Promise.all([
-        prisma.booking.findMany({
-          where: {
-            demoDate: { gte: start, lte: end },
-            OR: [{ supersededAt: null }, { supersededAt: { gte: recentCancel } }],
-          },
-          select: { prospectName: true, prospectEmail: true, prospectPhone: true },
-          orderBy: [{ demoDate: "asc" }, { id: "asc" }],
-          take: 500,
-        }),
-        prisma.demoCoordinatorItem
-          .findMany({
-            where: {
-              demoDate: { gte: start, lte: end },
-            },
-            select: {
-              prospectName: true,
-              prospectEmail: true,
-              prospectPhone: true,
-            },
-            orderBy: [{ demoDate: "asc" }, { id: "asc" }],
-            take: 500,
-          })
-          .catch((err: unknown) => {
-            console.error(
-              "missive email filter coordinator items lookup failed:",
-              err instanceof Error ? err.message : "error"
-            );
-            return [];
-          }),
+    findBookedProspects: (now) => scheduledDemos(now, beforeMigration),
+    async threadEvidence(email) {
+      const conversationId = email.conversationId!;
+      const at = email.receivedAt ?? new Date();
+      const [messages, stored] = await Promise.all([
+        getConversationMessages(conversationId),
+        beforeMigration ? null : prisma.missiveDemoEmail.findUnique({ where: { conversationId } }),
       ]);
-      const out: BookedProspect[] = [];
-      const seen = new Set<string>();
-      for (const row of [...bookings, ...items]) {
-        const prospect: BookedProspect = {
-          name: row.prospectName,
-          email: row.prospectEmail,
-          phone: row.prospectPhone,
-          title: row.prospectName,
-        };
-        // Drop SDR interviews, training, hiring, onboarding, and contractor
-        // meetings the same way the sidebar drops "Grassfed SDR Training".
-        if (isNonDemoBookedProspect(prospect)) continue;
-        const key = `${(row.prospectEmail || "").toLowerCase()}|${normalizePhone10(row.prospectPhone) || ""}|${row.prospectName.toLowerCase()}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(prospect);
-      }
-      return out;
+      const prior = messages.filter(m => m.id !== email.messageId && m.type === "email" &&
+        m.delivered_at && m.delivered_at * 1000 <= +at).sort((a, b) => b.delivered_at! - a.delivered_at!);
+      const last = prior.find(m => isCloserInbox(m.sender) && +at - m.delivered_at! * 1000 < 7 * 24 * HOUR);
+      return {
+        promo: prior.some(m => hasPromoAddress(m.recipients || [])),
+        previous: ownReplyText(last?.preview || ""),
+        recipients: last?.recipients?.map(v => v.toLowerCase()),
+        demoKey: stored && stored.receivedAt <= at && stored.kind !== "rejected" ? stored.demoKey : undefined,
+      };
     },
   };
 }
@@ -183,7 +143,9 @@ function mergeFetchedMessage(
   if (msg.headers) {
     for (const [k, v] of Object.entries(msg.headers)) headers[k] = v;
   }
-  const fetchedBody = msg.body ? htmlToPlainText(msg.body) : "";
+  const fetchedBody = msg.body ? htmlToPlainText(msg.body
+    .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .split(/<blockquote\b|<(?:div|section)\b[^>]*(?:gmail_quote|divRplyFwdMsg|yahoo_quoted)/i)[0]) : "";
   const references = [
     ...(email.references || []),
     ...(Array.isArray(msg.references) ? msg.references : []),
@@ -196,6 +158,8 @@ function mergeFetchedMessage(
   const fetchedPreview = msg.preview || "";
   return {
     ...email,
+    calendlyEventId: msg.body?.match(/https:\/\/calendly\.com\/app\/scheduled_events\?[^"\s]*?\buuid=([a-f\d-]{36})\b/i)?.[1],
+    receivedAt: email.receivedAt ?? (msg.delivered_at ? new Date(msg.delivered_at * 1000) : undefined),
     messageId: email.messageId || (typeof msg.id === "string" ? msg.id : null),
     // Webhook from_field wins. Fetch fills a missing sender (authors are never
     // copied onto fromEmail, so a closer address cannot poison the prospect).
@@ -271,11 +235,12 @@ export async function enrichEmailFromMissive(
 
 export async function classifyUnknownEmail(
   email: IncomingEmail,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  demo?: ScheduledDemo, previous?: string
 ): Promise<boolean | null> {
   const key = emailFilterAiKey(env);
   if (!key) return null;
-  const prompt = buildAiTriagePrompt(email);
+  const prompt = buildAiTriagePrompt(email, demo, previous);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), AI_TRIAGE_TIMEOUT_MS);
   try {

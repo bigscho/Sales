@@ -27,6 +27,7 @@ export const ECHO_WINDOW_MS = 2 * 60 * 1000;
 
 export interface SendbluePayloadLike {
   group_id?: string | null;
+  to_number?: string | null;
   from_number?: string | number | null;
   number?: string | number | null;
   is_outbound?: boolean;
@@ -70,6 +71,7 @@ export interface BridgeDeps {
   };
   /** True when the group is tied to a demo booking or coordinator item. */
   isDemoLinked(groupId: string): Promise<boolean>;
+  relevant?(groupId: string, message: SendbluePayloadLike): Promise<boolean>;
   /** Prospect display name + subject + day labels for a (possibly new) thread. */
   threadMeta(groupId: string): Promise<{
     fromName: string | null;
@@ -169,6 +171,8 @@ export async function processSendblueForMissive(
       }
     }
   }
+
+  if (deps.relevant && !(await deps.relevant(groupId, body))) return { action: "not_demo_skipped" };
 
   // Atomic per-message dedupe (webhook retries, double deliveries).
   const fromNumber = body.from_number ?? body.number;

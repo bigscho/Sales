@@ -10,6 +10,7 @@ import { etDateString } from "./et-days";
 import { processSendblueForMissive, type BridgeDeps, type SendbluePayloadLike } from "./sendblue-bridge";
 
 export interface CatchupMessage extends SendbluePayloadLike {
+  opted_out?: boolean;
   participants?: unknown[] | null;
 }
 

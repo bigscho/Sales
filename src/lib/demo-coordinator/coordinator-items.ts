@@ -118,6 +118,7 @@ export async function upsertConfirmItems(items: LiveDemoDisplay[]): Promise<void
       await migrateSourceKeyToBooking("confirm", listDateEt, altKeys, item.bookingId);
     }
     const display = {
+      verifiedDemoAt: item.verifiedDemo ? new Date() : null,
       bookingId: item.bookingId,
       demoDate: new Date(item.demoDate),
       prospectName: item.prospectName,
