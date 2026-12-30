@@ -44,7 +44,7 @@ test("refresh self-links active demo groups that have no Missive conversation id
   assert.deepEqual(saved, linked);
 });
 
-test("refresh keeps parent Demos through Tomorrow's Confirms → Today's Demos rollover", () => {
+test("refresh leaves a roster-only chat out of Demos through Tomorrow's Confirms → Today's Demos rollover", () => {
   const labels = {
     today: "lab-today",
     tomorrow: "lab-tomorrow",
@@ -59,7 +59,7 @@ test("refresh keeps parent Demos through Tomorrow's Confirms → Today's Demos r
     labels,
   });
   assert.equal(before.add.includes("lab-tomorrow"), true);
-  assert.equal(before.add.includes("lab-demos"), true);
+  assert.equal(before.add.includes("lab-demos"), false);
 
   const after = coordinatorConversationLabelUpdate({
     demoDay: "2026-12-23",
@@ -69,8 +69,8 @@ test("refresh keeps parent Demos through Tomorrow's Confirms → Today's Demos r
     labels,
   });
   assert.equal(after.add.includes("lab-today"), true);
-  assert.equal(after.add.includes("lab-demos"), true);
-  assert.equal(after.remove.includes("lab-demos"), false);
+  assert.equal(after.add.includes("lab-demos"), false);
+  assert.equal(after.remove.includes("lab-demos"), true);
 });
 
 test("refresh removes parent Demos once Today's / Tomorrow's / Same-Day are gone", () => {

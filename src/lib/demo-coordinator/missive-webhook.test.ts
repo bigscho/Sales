@@ -97,8 +97,8 @@ function harness(): Harness {
       async saveConversationId(groupId, conversationId) {
         h.conversationMap.set(conversationId, groupId);
       },
-      async groupForForwardedHandle(handle) {
-        return h.handleToGroup.get(handle) ?? null;
+      async groupsForForwardedHandles(handles) {
+        return handles.flatMap(handle => h.handleToGroup.get(handle) ?? []);
       },
       async registerForwardedOutbound(handle, groupId) {
         h.forwardedOutbound.push({ handle, groupId });
@@ -274,4 +274,54 @@ test("empty body after sanitize → failed row, no send", async () => {
   const r = await processMissiveOutgoing(raw, h.deps);
   assert.deepEqual(r, { status: 200, body: { sent: false, reason: "empty_body" } });
   assert.equal(h.sends.length, 0);
+});
+
+test("conflicting group and direct destinations never send a reply", async () => {
+  for (const source of ["database", "payload", "history"]) {
+    const h = harness();
+    h.groups.set("dm:test", { internal: false, prospectPhone: "+12025550123" });
+    if (source === "database") h.deps.db.findGroupByConversation = async () => false;
+    if (source === "payload") h.conversationMap.set("conv-1", "dm:test");
+    h.scanMessages = [{ references: ["sb-group:dm:test"] }, { references: ["sb-group:grp1"] }];
+    const body = source === "history" ? payload({ message: { id: "m", body: "hi", references: [] } }) : payload();
+    const result = await processMissiveOutgoing(body, h.deps);
+    assert.deepEqual(result.body, { sent: false, reason: "no_group" });
+    assert.equal(h.sends.length, 0);
+  }
+});
+
+test("a stored mapping cannot override a different forwarded destination in a merged thread", async () => {
+  const h = harness();
+  h.conversationMap.set("conv-1", "grp1");
+  h.scanMessages = [{ external_id: "sb-msg:from-dm" }];
+  h.handleToGroup.set("from-dm", "dm:other");
+  assert.equal((await processMissiveOutgoing(payload(), h.deps)).body.reason, "no_group");
+  assert.equal(h.sends.length, 0);
+});
+
+test("direct replies need a forwarded message on the same route and respect STOP", async () => {
+  for (const scenario of ["reference-only", "opted-out", "verified"]) {
+    const h = harness();
+    const id = "dm:line-and-prospect";
+    h.groups.set(id, { internal: false, prospectPhone: "+12025550123" });
+    h.scanMessages = [{ external_id: "sb-msg:inbound", references: ["sb-group:" + id] }];
+    if (scenario !== "reference-only") h.handleToGroup.set("inbound", id);
+    if (scenario === "opted-out") h.optedOut.add(id);
+    const raw = payload({ message: { id: "reply", body: "Hello", references: ["sb-group:" + id] } });
+    const result = await processMissiveOutgoing(raw, h.deps);
+    if (scenario === "verified") assert.deepEqual(h.sends, [{ groupId: id, content: "Hello" }]);
+    else {
+      assert.equal(h.sends.length, 0);
+      assert.equal(result.body.reason, scenario === "opted-out" ? "opted_out" : "no_group");
+    }
+  }
+});
+
+test("provider failures in an HTTP success response never appear as sent", async () => {
+  const h = harness();
+  h.sendResult = { status: "ERROR", dryRun: false };
+  const result = await processMissiveOutgoing(payload(), h.deps);
+  assert.equal(result.body.sent, false);
+  assert.equal(h.rows.get("msg-1")?.status, "failed");
+  assert.equal(h.forwardedOutbound.length, 0);
 });

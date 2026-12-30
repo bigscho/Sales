@@ -6,7 +6,7 @@ import {
   parseIncomingEmailPayload,
   type IncomingEmail,
 } from "./email-filter";
-import { classifyUnknownEmail, enrichEmailFromMissive, type EnrichEmailDeps } from "./email-filter-prod";
+import { classifyUnknownEmail, enrichEmailFromMissive, priorEmailContext, type EnrichEmailDeps } from "./email-filter-prod";
 
 function stubEmail(over: Partial<IncomingEmail> = {}): IncomingEmail {
   return {
@@ -210,4 +210,32 @@ test("classifyUnknownEmail uses Haiku 4.5 for sk-ant keys and logs HTTP failures
     globalThis.fetch = prev;
     console.error = orig;
   }
+});
+
+test("a quoted HTML invitation cannot supply identity or cancellation evidence on either payload path", async () => {
+  const html = '<blockquote>Jane Doe declined this invitation.<a href="https://calendly.com/app/scheduled_events?uuid=12345678-abcd-abcd-abcd-123456789012">Details</a></blockquote>';
+  const preview = "Jane Doe declined this invitation.";
+  const raw = parseIncomingEmailPayload({ conversation: { id: "c" }, latest_message: { id: "m", body: html, preview } });
+  const fetched = await enrichEmailFromMissive(stubEmail({ messageId: "m", body: "old", preview }), {
+    getMessage: async () => ({ body: html, preview }), listConversationMessages: async () => [],
+  });
+  for (const email of [raw, fetched]) {
+    assert.equal(email?.body, "");
+    assert.equal(email?.preview, "");
+    assert.equal(email?.calendlyEventId, undefined);
+  }
+});
+
+test("only an immediately preceding closer question from this Eastern day supplies action context", () => {
+  const at = new Date("2026-12-30T05:05:00Z");
+  const question = { id: "a", sender: "admin@grassfed.tech", recipients: ["Jane@Example.com"], type: "email",
+    preview: "Could we reschedule to Friday?", delivered_at: +at / 1000 - 60 };
+  const reply = stubEmail({ messageId: "b" });
+  assert.equal(priorEmailContext([question], reply, at).previous, question.preview);
+  const yesterday = priorEmailContext([{ ...question, delivered_at: +at / 1000 - 600 }], reply, at);
+  assert.equal(yesterday.previous, undefined);
+  assert.deepEqual(yesterday.recipients, ["jane@example.com"]);
+  const answered = { ...question, id: "c", sender: "jane@example.com", delivered_at: +at / 1000 - 15 };
+  assert.equal(priorEmailContext([answered, question], reply, at).previous, undefined);
+  assert.equal(priorEmailContext([{ ...question, delivered_at: +at / 1000 + 15 }], reply, at).recipients, undefined);
 });

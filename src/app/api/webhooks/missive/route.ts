@@ -7,9 +7,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
-import { sendGroupMessage } from "@/lib/sendblue";
+import { sendGroupMessage, sendMessage } from "@/lib/sendblue";
 import { isRecipientOptedOut } from "@/lib/confirmations/opt-out";
-import { getConversationMessages } from "@/lib/missive";
+import { directGroupId } from "@/lib/demo-coordinator/text-routing";
+import { getConversationMessages, missiveEnabled } from "@/lib/missive";
 import {
   processMissiveOutgoing,
   verifyMissiveSignature,
@@ -48,12 +49,17 @@ function prodDeps(): MissiveWebhookDeps {
         });
       },
       async findGroupByConversation(conversationId) {
-        const row = await prisma.missiveConversation.findFirst({
-          where: { missiveConversationId: conversationId },
+        const rows = await prisma.missiveConversation.findMany({
+          where: { missiveConversationId: conversationId }, select: { groupId: true }, take: 2,
         });
-        return row?.groupId ?? null;
+        return rows.length > 1 ? false : rows[0]?.groupId ?? null;
       },
       async getGroup(groupId) {
+        if (groupId.startsWith("dm:")) {
+          const row = await prisma.missiveConversation.findUnique({ where: { groupId } });
+          return row?.directPhone && row.directLine && directGroupId(row.directLine, row.directPhone) === groupId
+            ? { internal: false, prospectPhone: row.directPhone } : null;
+        }
         const row = await prisma.sendblueGroup.findUnique({
           where: { groupId },
           select: { internal: true, prospectPhone: true },
@@ -67,11 +73,12 @@ function prodDeps(): MissiveWebhookDeps {
           update: { missiveConversationId: conversationId },
         });
       },
-      async groupForForwardedHandle(handle) {
-        const row = await prisma.missiveForwardedMessage.findUnique({
-          where: { sendblueHandle: handle },
+      async groupsForForwardedHandles(handles) {
+        const rows = await prisma.missiveForwardedMessage.findMany({
+          where: { sendblueHandle: { in: handles } },
+          select: { groupId: true },
         });
-        return row?.groupId ?? null;
+        return rows.map(row => row.groupId);
       },
       async registerForwardedOutbound(handle, groupId) {
         await prisma.missiveForwardedMessage.upsert({
@@ -82,7 +89,14 @@ function prodDeps(): MissiveWebhookDeps {
       },
     },
     isOptedOut: (phone, groupId) => isRecipientOptedOut(phone, groupId),
-    sendGroupMessage: (opts) => sendGroupMessage(opts),
+    async sendGroupMessage(opts) {
+      if (!opts.groupId.startsWith("dm:")) return sendGroupMessage(opts);
+      const row = await prisma.missiveConversation.findUnique({ where: { groupId: opts.groupId } });
+      if (!row?.directPhone || !row.directLine || directGroupId(row.directLine, row.directPhone) !== opts.groupId) {
+        throw new Error("missing_direct_route");
+      }
+      return sendMessage({ number: row.directPhone, fromNumber: row.directLine, content: opts.content });
+    },
     fetchConversationMessages: (conversationId) => getConversationMessages(conversationId),
   };
 }
@@ -96,6 +110,8 @@ export async function POST(request: NextRequest) {
   if (!verifyMissiveSignature(rawBody, header, process.env.MISSIVE_WEBHOOK_SECRET)) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
+
+  if (!missiveEnabled()) return NextResponse.json({ sent: false, reason: "bridge_disabled" });
 
   try {
     const outcome = await processMissiveOutgoing(rawBody, prodDeps());

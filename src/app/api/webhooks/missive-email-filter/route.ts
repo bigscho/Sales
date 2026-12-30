@@ -22,6 +22,8 @@ import {
   prodEmailFilterLookups,
 } from "@/lib/demo-coordinator/email-filter-prod";
 import { setConversationLabelsBatch } from "@/lib/missive";
+import { emailLabelsFor } from "@/lib/demo-coordinator/email-lifecycle";
+import { rememberEmail, markEmailApplied } from "@/lib/demo-coordinator/email-lifecycle-prod";
 import { demoEmailRouteLabelIds } from "@/lib/demo-coordinator/missive-labels";
 
 export const dynamic = "force-dynamic";
@@ -68,21 +70,28 @@ export async function POST(request: NextRequest) {
     const enriched = await enrichEmailFromMissive(email);
     const aiEnabled = !!emailFilterAiKey();
     const decision = await decideEmailFilter(enriched, prodEmailFilterLookups(), {
-      classifyUnknown: aiEnabled ? (msg) => classifyUnknownEmail(msg) : undefined,
+      classifyUnknown: aiEnabled ? (msg, demo, previous) => classifyUnknownEmail(msg, process.env, demo, previous) : undefined,
     });
 
     const live = emailFilterEnabled();
+    const record = live && demoEmailRouteLabelIds().length ? await rememberEmail(enriched, decision) : null;
+    const labelIds = emailLabelsFor(record ?? {
+      receivedAt: enriched.receivedAt ?? new Date(), kind: decision.kind ?? "rejected",
+    }, new Date());
     const applied = await applyEmailFilterMutations({
       live,
       decision,
       email: enriched,
-      labelIds: demoEmailRouteLabelIds(),
+      labelIds,
       mutations: {
         async label(conversationId, labelIds) {
+          if (!record || (record.noticeTime && +record.noticeTime !== +record.demoDate)) return false;
           const results = await setConversationLabelsBatch([
             { id: conversationId, addSharedLabels: labelIds },
           ]);
-          return results[0]?.ok === true;
+          if (!results[0]?.ok) return false;
+          await markEmailApplied(conversationId, record.messageId, true);
+          return true;
         },
       },
     });
@@ -93,7 +102,9 @@ export async function POST(request: NextRequest) {
       labeled: applied.labeled,
       disposition: applied.disposition,
       dryRun: !live,
-      hasConversationId: !!enriched.conversationId,
+      unifiedInbox: labelIds.includes(process.env.MISSIVE_LABEL_MIA_INBOX_ID || ""),
+      conversationId: enriched.conversationId,
+      demoKey: decision.demo?.key,
       hasMessageId: !!enriched.messageId,
     });
 

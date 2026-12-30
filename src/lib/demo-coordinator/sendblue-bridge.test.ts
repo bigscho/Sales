@@ -7,6 +7,8 @@ import {
   type SendbluePayloadLike,
 } from "./sendblue-bridge";
 import { contentHash } from "./text";
+import { detectRescheduleIntent } from "./intent";
+import { textRoute } from "./text-routing";
 
 const NOW = new Date("2026-12-21T15:00:00.000Z");
 
@@ -47,6 +49,7 @@ function harness(over: Partial<Pick<Harness, "enabled" | "conversationId">> = {}
   h.deps = {
     enabled: () => h.enabled,
     now: () => NOW,
+    route: async (_id, message) => message.is_outbound ? "context" : detectRescheduleIntent(String(message.content)) ? "request" : "reply",
     isDemoLinked: async () => h.demoLinked,
     db: {
       async findOutboundByHandle(handle) {
@@ -371,13 +374,23 @@ test("inbound text from a Grassfed team number is not labeled with the prospect 
   assert.equal(prospect.posts[0].fromName, "Daysi Quiles");
 });
 
-test("new SendBlue threads carry parent Demos alongside a day category label", async () => {
+test("only a current change request promotes a SendBlue chat, even on first contact", async () => {
   const prev = process.env.MISSIVE_LABEL_MIA_INBOX_ID;
   process.env.MISSIVE_LABEL_MIA_INBOX_ID = "lab-demos";
   try {
     const h = harness();
-    await processSendblueForMissive(inbound(), { internal: false }, h.deps);
+    await processSendblueForMissive(inbound({ content: "Please cancel" }), { internal: false }, h.deps);
     assert.deepEqual(h.posts[0].addSharedLabels, ["lab-today", "lab-demos"]);
+    for (const message of [
+      { content: "Perfect, see you tomorrow!" },
+      { content: "Please reschedule", date_sent: "2026-12-21T04:59:59Z" },
+      { content: "Please cancel", date_sent: "bad date" },
+    ]) {
+      const fresh = harness();
+      await processSendblueForMissive(inbound(message), { internal: false }, fresh.deps);
+      assert.deepEqual(fresh.posts[0].addSharedLabels, ["lab-today"]);
+      assert.deepEqual(fresh.intents, []);
+    }
   } finally {
     if (prev === undefined) delete process.env.MISSIVE_LABEL_MIA_INBOX_ID;
     else process.env.MISSIVE_LABEL_MIA_INBOX_ID = prev;
@@ -405,4 +418,79 @@ test("oversized payloads are skipped", async () => {
     h.deps
   );
   assert.equal(r.action, "too_large");
+});
+
+test("a setter handoff stays on the day roster until a prospect replies in the existing chat", async () => {
+  const prior = process.env.MISSIVE_LABEL_MIA_INBOX_ID;
+  process.env.MISSIVE_LABEL_MIA_INBOX_ID = "lab-demos";
+  try {
+    const h = harness();
+    const demo = {
+      key: "booking:demo", name: "Example", phone: "+12025550100", email: null,
+      demoDate: NOW, status: "pending", openRequest: false,
+    };
+    h.deps.route = async (_id, m) => textRoute(demo, m, NOW);
+    h.postResult.conversationId = "chat";
+    const routes: string[] = [];
+    h.deps.db.upsertConversation = async (_id, route) => {
+      routes.push(route);
+      return { missiveConversationId: h.conversationId };
+    };
+    await processSendblueForMissive(inbound({
+      from_number: "+12109192134", content: "Your demo is at 3pm. If you need to reschedule, text here.",
+    }), { internal: false }, h.deps);
+    assert.deepEqual(h.posts[0].addSharedLabels, ["lab-today"]);
+    assert.equal(h.intents.length, 0);
+
+    await processSendblueForMissive(inbound({
+      message_handle: "out", is_outbound: true, content: "See you at 3pm",
+    }), { internal: false }, h.deps);
+    assert.equal(h.posts[1].addSharedLabels, undefined);
+
+    await processSendblueForMissive(inbound({
+      from_number: demo.phone, message_handle: "prospect", content: "Can we reschedule?",
+    }), { internal: false }, h.deps);
+    assert.deepEqual(routes, ["context", "context", "request"]);
+    assert.deepEqual(h.posts[2].addSharedLabels, ["lab-demos"]);
+    assert.equal(h.posts[2].conversationId, "chat");
+    assert.deepEqual(h.intents, [{ intent: "reschedule", groupId: "grp1", conversationId: "chat" }]);
+  } finally {
+    if (prior === undefined) delete process.env.MISSIVE_LABEL_MIA_INBOX_ID;
+    else process.env.MISSIVE_LABEL_MIA_INBOX_ID = prior;
+  }
+});
+
+test("failed mapping or queue writes release the inbound claim for catch-up", async () => {
+  for (const stage of ["mapping", "queue"]) {
+    const h = harness();
+    const msg = inbound({ content: "Please cancel" });
+    const retry = { ...h.deps, db: { ...h.deps.db } };
+    const fail = async (): Promise<never> => { throw Error("transient"); };
+    if (stage === "mapping") h.deps.db.upsertConversation = fail;
+    else h.deps.onRescheduleIntent = fail;
+    assert.equal((await processSendblueForMissive(msg, { internal: false }, h.deps)).action, "post_failed");
+    assert.equal(h.forwarded.size, 0);
+    assert.equal(h.posts.length, 0);
+    assert.equal((await processSendblueForMissive(msg, { internal: false }, retry)).action, "forwarded");
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.intents.length, 1);
+  }
+});
+
+test("an empty 201 still carries action labels, while a rebooked request cannot reopen", async () => {
+  const before = process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
+  process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID = "requests";
+  try {
+    for (const open of [true, false]) {
+      const h = harness();
+      h.deps.onRescheduleIntent = async () => open;
+      const msg = inbound({ content: "Please cancel" });
+      const result = await processSendblueForMissive(msg, { internal: false }, h.deps);
+      assert.equal(result.action, "forwarded");
+      assert.equal(h.posts[0].addSharedLabels?.includes("requests"), open);
+    }
+  } finally {
+    if (before === undefined) delete process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
+    else process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID = before;
+  }
 });

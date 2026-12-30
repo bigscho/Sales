@@ -5,7 +5,7 @@ import { detectRescheduleIntent } from "./intent";
 test("cancel phrases detect as cancel", () => {
   assert.equal(detectRescheduleIntent("I need to cancel"), "cancel");
   assert.equal(detectRescheduleIntent("sorry, cancelled on my end"), "cancel");
-  assert.equal(detectRescheduleIntent("we canceled the listing"), "cancel");
+
   assert.equal(detectRescheduleIntent("I'm not going to make it today"), "cancel");
   assert.equal(detectRescheduleIntent("won't be able to make our call"), "cancel");
   assert.equal(detectRescheduleIntent("wont be able to make it"), "cancel");
@@ -29,6 +29,9 @@ test("reschedule phrases detect as reschedule", () => {
 test("explicit negatives return null", () => {
   assert.equal(detectRescheduleIntent("running late, be there in 5"), null);
   assert.equal(detectRescheduleIntent("confirmed!"), null);
+  assert.equal(detectRescheduleIntent("we canceled the listing"), null);
+  assert.equal(detectRescheduleIntent("I need to change my address"), null);
+  assert.equal(detectRescheduleIntent("Can you change the phone number?"), null);
   assert.equal(detectRescheduleIntent("looking forward to it"), null);
   assert.equal(detectRescheduleIntent("can't wait"), null);
   assert.equal(detectRescheduleIntent("see you then"), null);
@@ -51,4 +54,14 @@ test("empty / non-string input returns null", () => {
   assert.equal(detectRescheduleIntent("   "), null);
   assert.equal(detectRescheduleIntent(null), null);
   assert.equal(detectRescheduleIntent(undefined), null);
+});
+
+test("a changed slot or inability to attend requires work, completed changes do not", () => {
+  for (const text of ["I’m unable to join", "Tomorrow doesn’t work", "Can we move my appt?", "Can we meet earlier?", "I have a conflict"]) {
+    assert.equal(detectRescheduleIntent(text), "reschedule", text);
+  }
+  for (const text of ["Thanks for rescheduling", "Thank you for canceling", "Don't cancel", "We already rebooked", "I canceled my subscription"]) {
+    assert.equal(detectRescheduleIntent(text), null, text);
+  }
+  assert.equal(detectRescheduleIntent("Don't cancel, can we reschedule?"), "reschedule");
 });

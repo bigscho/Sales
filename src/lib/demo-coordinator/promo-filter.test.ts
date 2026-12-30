@@ -8,7 +8,7 @@ import { processSendblueForMissive, type BridgeDeps } from "./sendblue-bridge";
 const lookups: EmailFilterLookups = {
   findClientByEmail: async () => null,
   findClientByName: async () => null,
-  findBookedProspects: async () => [{ name: "Jane Doe", email: "jane@example.com", phone: "4258706396" }],
+  findBookedProspects: async () => [{ key: "demo", demoDate: new Date(Date.now() + 3600000), status: "pending", openRequest: false, name: "Jane Doe", email: "jane@example.com", phone: "4258706396" }],
 };
 const QUOTE =
   '\n\nOn Tue, Dec 29, 2026 at 11:03 AM Colin Schofield <colin@grsfd.ai> wrote:\nHey Jane, we didn\'t get to connect on your Grassfed demo recently. Reply "2027" and I\'ll send over the New Year specials.';
@@ -42,9 +42,9 @@ test("promo replies from a booked prospect stay out of Demos", async () => {
 });
 
 test("a later reply in a promo thread stays out too", async () => {
-  const later = { toEmails: ["matthew@grsfd.co"], body: "Thanks!", references: ["<a@b>"] };
-  assert.equal((await decide(later, { ...lookups, isPromoThread: async () => true })).reason, "promo_reply");
-  assert.equal((await decide(later, { ...lookups, isPromoThread: async () => false })).action, "route_to_mia");
+  const later = { toEmails: ["matthew@grsfd.co"], body: "Sure!", references: ["<a@b>"] };
+  assert.equal((await decide(later, { ...lookups, threadEvidence: async () => ({ promo: true }) })).reason, "promo_reply");
+  assert.equal((await decide(later, { ...lookups, threadEvidence: async () => ({ promo: false, previous: "Are we still on for the demo?" }) })).action, "route_to_mia");
 });
 
 test("a promo reply clearly about the sender's booked demo still reaches Mia", async () => {
@@ -74,9 +74,9 @@ test("GHL alerts stay out even when they name a booked prospect", async () => {
   assert.equal(d.reason, "ghl_notification");
 });
 
-test("normal demo email is unchanged", async () => {
+test("a Grassfed promo subject without the word your is still promo", async () => {
   const d = await decide({ toEmails: ["matthew@grsfd.co"], subject: "Re: Grassfed 2027", body: "Got it, happy new year" });
-  assert.equal(d.reason, "booked_prospect_match");
+  assert.equal(d.reason, "promo_reply");
 });
 
 test("SendBlue bridge and catch-up skip promo texts", async () => {
@@ -88,6 +88,7 @@ test("SendBlue bridge and catch-up skip promo texts", async () => {
   const bridge: BridgeDeps = {
     enabled: () => true,
     now: () => now,
+    route: async (_id, message) => message.is_outbound ? "context" : "reply",
     isDemoLinked: async () => true,
     db: {
       findOutboundByHandle: async () => null,

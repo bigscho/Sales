@@ -45,7 +45,7 @@ const QUOTE_STARTS: RegExp[] = [
 ];
 
 /** Only what the sender wrote: no quoted promo copy, no CSS, no long signature. */
-export function ownReplyText(body: string): string {
+export function ownReplyText(body: string, limit = 400): string {
   let text = String(body ?? "")
     .replace(/[^{}\n]*\{[^{}]*:[^{}]*\}/g, " ")
     .replace(/[’‘]|&#8217;|&rsquo;|&#x2019;/gi, "'")
@@ -56,7 +56,7 @@ export function ownReplyText(body: string): string {
     if (m && m.index < cut) cut = m.index;
   }
   text = text.slice(0, cut);
-  return text.replace(/\s+/g, " ").trim().slice(0, 400);
+  return text.replace(/\s+/g, " ").trim().slice(0, limit);
 }
 
 const MEETING = "(?:demo|call|meeting|appt|appointment|zoom|google meet)";

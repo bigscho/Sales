@@ -92,7 +92,7 @@ export function isNonDemoMeetingText(text: string | null | undefined): boolean {
 
 function looksLikeProspectDemo(summary: string, description: string): boolean {
   const text = `${summary} ${description}`;
-  if (/\b(demo|walkthrough|intro(?:ductory)?(?:\s+call)?|call with)\b/i.test(text)) return true;
+  if (/\b(demo|walkthrough|call with)\b/i.test(text)) return true;
   if (/grassfed demo/i.test(text)) return true;
   if (/\bjust (listed|sold|closed)\b/i.test(text)) return true;
   if (/\s+and\s+(Colin|Will|Matthew|Mark)(\s+\w+)?\s*$/i.test(summary)) return true;
@@ -137,8 +137,8 @@ export function keepGcalEvent(
 
   const eventTypeName = parseGcalEventTypeName(ev.description);
   if (ev.isCalendly) {
-    if (eventTypeName && !keepCalendlyEvent(eventTypeName)) return false;
-    return true;
+    if (eventTypeName) return keepCalendlyEvent(eventTypeName);
+    return knownGcalBookingEventIds.has(ev.eventId) || looksLikeProspectDemo(ev.summary, ev.description);
   }
 
   const prospectLike = looksLikeProspectDemo(ev.summary, ev.description);
@@ -148,6 +148,15 @@ export function keepGcalEvent(
     return !isNonDemoMeetingText(ev.summary);
   }
   return prospectLike;
+}
+
+/** Generic direct calls may be useful sidebar leads. Only explicit, confirmed
+ * demos can independently establish an inbox identity without a Booking. */
+export function verifiedCalendarDemo(event: GcalSourceItem) {
+  if (event.status !== "confirmed" || !keepGcalEvent(event, new Set())) return false;
+  const name = parseGcalEventTypeName(event.description);
+  if (name) return keepCalendlyEvent(name);
+  return /\b(?:demo|walkthrough|just (?:listed|sold|closed))\b/i.test(event.summary);
 }
 
 /** DB-only pending rows still have to look like real prospect demos. */

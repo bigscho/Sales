@@ -38,11 +38,11 @@ export interface MissiveWebhookDeps {
         sendblueMessageHandle?: string;
       }
     ): Promise<void>;
-    findGroupByConversation(conversationId: string): Promise<string | null>;
+    findGroupByConversation(conversationId: string): Promise<string | null | false>; // false = merged destinations
     /** null = unknown group. */
     getGroup(groupId: string): Promise<{ internal: boolean; prospectPhone: string | null } | null>;
     saveConversationId(groupId: string, conversationId: string): Promise<void>;
-    groupForForwardedHandle(handle: string): Promise<string | null>;
+    groupsForForwardedHandles(handles: string[]): Promise<string[]>;
     /** Pre-register the echo so the bridge skips it instantly. */
     registerForwardedOutbound(handle: string, groupId: string): Promise<void>;
   };
@@ -124,42 +124,40 @@ async function resolveGroupId(
   payload: ParsedPayload,
   deps: MissiveWebhookDeps
 ): Promise<string | null> {
-  // (a) Stored mapping.
+  // A merged conversation can refer to multiple recipients or sending
+  // lines. Never choose a destination by database or message ordering.
   const mapped = await deps.db.findGroupByConversation(payload.conversationId);
-  if (mapped) return mapped;
-
-  // (b) sb-group reference on the message itself; verify the group exists.
-  for (const ref of payload.references) {
-    if (ref.startsWith(SB_GROUP_PREFIX)) {
-      const groupId = ref.slice(SB_GROUP_PREFIX.length);
-      if (groupId && (await deps.db.getGroup(groupId))) {
-        await deps.db.saveConversationId(groupId, payload.conversationId);
-        return groupId;
+  if (mapped === false) return null;
+  const ids = new Set<string>();
+  function collect(refs: string[]) {
+    for (const ref of refs) {
+      if (ref.startsWith(SB_GROUP_PREFIX) && ref.length > SB_GROUP_PREFIX.length) {
+        ids.add(ref.slice(SB_GROUP_PREFIX.length));
       }
     }
   }
-
-  // (c) Scan the conversation's messages (handles merged Missive conversations).
+  if (mapped) ids.add(mapped);
+  collect(payload.references);
+  if (ids.size > 1) return null;
   try {
+    // A merged conversation can retain a single stale mapping while the
+    // history contains another recipient. Check even with a known mapping.
     const messages = await deps.fetchConversationMessages(payload.conversationId);
+    const handles: string[] = [];
     for (const m of messages) {
-      for (const ref of m.references || []) {
-        if (ref.startsWith(SB_GROUP_PREFIX)) {
-          const groupId = ref.slice(SB_GROUP_PREFIX.length);
-          if (groupId && (await deps.db.getGroup(groupId))) {
-            await deps.db.saveConversationId(groupId, payload.conversationId);
-            return groupId;
-          }
-        }
-      }
-      const ext = m.external_id;
-      if (ext && ext.startsWith(SB_MSG_PREFIX)) {
-        const groupId = await deps.db.groupForForwardedHandle(ext.slice(SB_MSG_PREFIX.length));
-        if (groupId) {
-          await deps.db.saveConversationId(groupId, payload.conversationId);
-          return groupId;
-        }
-      }
+      collect(m.references || []);
+      if (m.external_id?.startsWith(SB_MSG_PREFIX)) handles.push(m.external_id.slice(SB_MSG_PREFIX.length));
+    }
+    const forwarded = handles.length ? await deps.db.groupsForForwardedHandles(handles) : [];
+    for (const id of forwarded) ids.add(id);
+    if (ids.size !== 1) return null;
+    const [id] = ids;
+    // Never infer a DM destination solely from a reference on a reply.
+    if (id.startsWith("dm:") && !forwarded.includes(id)) return null;
+    if (mapped) return mapped;
+    if (await deps.db.getGroup(id)) {
+      await deps.db.saveConversationId(id, payload.conversationId);
+      return id;
     }
   } catch (err) {
     console.error(
@@ -238,6 +236,9 @@ export async function processMissiveOutgoing(
       deps.sendGroupMessage({ groupId, content: plainText }),
       SEND_TIMEOUT_MS
     );
+    if (!result.dryRun && /^(?:ERROR|FAILED|REJECTED)$/i.test(result.status)) {
+      throw new Error("provider rejected reply");
+    }
     const status = result.dryRun ? "dry_run" : "sent";
     await deps.db.updateOutbound(payload.messageId, {
       status,
@@ -257,7 +258,7 @@ export async function processMissiveOutgoing(
       status: "failed",
       failureReason: "sendblue_error",
     });
-    console.error("missive webhook send failed:", err instanceof Error ? err.message : "error");
+    console.error("missive webhook send failed:", err instanceof Error ? err.name : "error");
     return { status: 200, body: { sent: false, reason: "sendblue_error" } };
   }
 }

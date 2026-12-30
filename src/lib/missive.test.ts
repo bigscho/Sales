@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   discoverConversationForGroup,
   getMissiveMessage,
+  getSharedLabelIds,
   messagesBelongToGroup,
   missiveEnabled,
   postCustomChannelMessage,
@@ -253,4 +254,45 @@ test("setConversationLabelsBatch reports merged conversation ids", async () => {
   assert.deepEqual(body.conversations[0].add_shared_labels, ["lab1"]);
   assert.equal(body.conversations[0].organization, "org-1");
   assert.equal("close" in body.conversations[0], false);
+});
+
+test("merged mappings yield a single patch with the union of every needed label", async () => {
+  const { impl, calls } = fakeFetch([
+    { status: 200, body: JSON.stringify({ conversations: [{ id: "survivor" }] }) },
+  ]);
+  const results = await setConversationLabelsBatch([
+    { id: "survivor", addSharedLabels: ["today", "demos"], removeSharedLabels: ["next", "stale"] },
+    { id: "survivor", addSharedLabels: ["next"], removeSharedLabels: ["today", "demos", "stale"] },
+  ], ENV, impl);
+  assert.equal(results.length, 1);
+  assert.deepEqual(JSON.parse(String(calls[0].init.body)).conversations, [{
+    id: "survivor", organization: ENV.MISSIVE_ORGANIZATION_ID,
+    add_shared_labels: ["today", "demos", "next"], remove_shared_labels: ["stale"],
+  }]);
+});
+
+test("reordered and partial PATCH responses cannot swap group destinations", async () => {
+  const updates = [{ id: "a", addSharedLabels: ["today"] }, { id: "b", removeSharedLabels: ["today"] }];
+  const run = async (ids: string[]) => {
+    const { impl } = fakeFetch([{ status: 200, body: JSON.stringify({ conversations: ids.map(id => ({ id })) }) }]);
+    return setConversationLabelsBatch(updates, ENV, impl);
+  };
+  const reordered = await run(["b", "a"]);
+  assert.deepEqual(reordered.map(r => r.resultId), ["a", "b"]);
+  const partial = await run(["b"]);
+  assert.deepEqual(partial.map(r => r.ok), [false, true]);
+  const ambiguous = await run(["third", "fourth"]);
+  assert.deepEqual(ambiguous.map(r => r.resultId), [null, null]);
+});
+
+test("email cleanup refuses merged, incomplete and inaccessible snapshots", async () => {
+  const { impl } = fakeFetch([
+    { status: 200, body: JSON.stringify({ conversations: [{ id: "survivor", shared_labels: [{ id: "demos" }] }] }) },
+    { status: 200, body: JSON.stringify({ conversations: [{ id: "one" }] }) },
+    { status: 404 },
+    { status: 200, body: "invalid" },
+    { status: 200, body: JSON.stringify({ conversations: [{ id: "one", shared_labels: [{ id: "mail" }] }] }) },
+  ]);
+  for (let i = 0; i < 4; i++) assert.equal(await getSharedLabelIds("one", ENV, impl), null);
+  assert.deepEqual(await getSharedLabelIds("one", ENV, impl), ["mail"]);
 });
