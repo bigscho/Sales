@@ -45,6 +45,10 @@ import {
   prospectEmailAddress,
   prospectMailtoUrl,
 } from "@/lib/demo-coordinator/missive-compose";
+import {
+  missiveViewerIsSolomon,
+  SOLOMON_EXPERIMENT,
+} from "@/lib/demo-coordinator/solomon-experiment";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 declare global {
@@ -439,6 +443,7 @@ function CallPills({
           >
             {e.n} · {fmtTime(e.at, ET).replace(" ", "").toLowerCase()}{" "}
             {OUTCOME_SHORT[e.outcome]}
+            {e.by === "solomon" ? " · SG" : ""}
           </button>
         ))}
         {card.callAttempts < 3 && (
@@ -574,6 +579,7 @@ function DemoCard({
   onOpenChat,
   dragHandle,
   resetKey,
+  loggedBy,
 }: {
   card: SidebarDemoCard;
   mode: "confirms" | "today";
@@ -583,7 +589,10 @@ function DemoCard({
   onOpenChat: (card: SidebarDemoCard) => Promise<{ conversationId: string | null; message: string | null }>;
   dragHandle?: React.ReactNode;
   resetKey?: string | null;
+  loggedBy?: string;
 }) {
+  const act = (itemId: string, body: Record<string, unknown>) =>
+    onAction(itemId, loggedBy ? { ...body, loggedBy } : body);
   const [expanded, setExpanded] = useState(false);
   const [chatBusy, setChatBusy] = useState(false);
   const [chatMsg, setChatMsg] = useState<string | null>(null);
@@ -657,6 +666,9 @@ function DemoCard({
         ...S.row,
         ...(confirmed ? { opacity: 0.78 } : {}),
         ...(card.callAttempts >= 3 && !confirmed ? { opacity: 0.62 } : {}),
+        ...(card.solomonOwned
+          ? { borderLeft: "3px solid var(--missive-orange-color)", background: "var(--missive-light-orange-color)" }
+          : {}),
       }}
     >
       <div
@@ -711,8 +723,13 @@ function DemoCard({
         >
           {card.callAttempts}/3
         </span>
+        {card.solomonOwned && (
+          <span title="Solomon confirms this demo" style={{ ...S.amber, fontSize: 10, fontWeight: 700, flex: "0 0 auto" }}>
+            SG
+          </span>
+        )}
         {confirmed && (
-          <span title="Mia confirmed" style={{ ...S.green, fontSize: 13, flex: "0 0 auto" }}>
+          <span title="Confirmed" style={{ ...S.green, fontSize: 13, flex: "0 0 auto" }}>
             ✓
           </span>
         )}
@@ -760,6 +777,7 @@ function DemoCard({
             <Badge tone="muted">
               {card.closerName || (card.calendarLabel ? "Unassigned · Shared" : "Unassigned")}
             </Badge>
+            {card.solomonOwned && <Badge tone="amber">Solomon confirms · do not call</Badge>}
             {card.calendarLabel && !card.closerName && (
               <Badge tone="muted">{card.calendarLabel}</Badge>
             )}
@@ -846,9 +864,9 @@ function DemoCard({
               <button
                 style={{ ...S.btn, ...S.green }}
                 onClick={() =>
-                  void onAction(card.itemId!, { confirmStatus: "confirmed", confirmSource: "sidebar" })
+                  void act(card.itemId!, { confirmStatus: "confirmed", confirmSource: "sidebar" })
                 }
-                title="Mia called and confirmed this prospect"
+                title={card.solomonOwned ? "Solomon called and confirmed this prospect" : "Mia called and confirmed this prospect"}
               >
                 Mark Confirmed
               </button>
@@ -859,8 +877,8 @@ function DemoCard({
               </button>
             )}
           </div>
-          <CallPills card={card} onAction={onAction} />
-          <Notes card={card} onAction={onAction} />
+          <CallPills card={card} onAction={act} />
+          <Notes card={card} onAction={act} />
         </div>
       )}
     </div>
@@ -1259,6 +1277,8 @@ interface ThreadMatch {
     demoDateEt: string;
     demoStatus: string | null;
     closerName: string | null;
+    setterName?: string | null;
+    solomonOwned?: boolean;
   } | null;
   item?: {
     id: string;
@@ -1273,7 +1293,8 @@ interface ThreadMatch {
 }
 
 function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
-  const [tab, setTab] = useState<"confirms" | "today" | "reschedules">("confirms");
+  const [tab, setTab] = useState<"confirms" | "today" | "reschedules" | "solomon">("confirms");
+  const [solomonViewer, setSolomonViewer] = useState(false);
   const [day, setDay] = useState<string | null>(null); // null = Next Demo Day
   const [confirms, setConfirms] = useState<DemosPayload | null>(null);
   const [today, setToday] = useState<DemosPayload | null>(null);
@@ -1367,6 +1388,23 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
     const t = setInterval(() => void loadResched(), 20_000);
     return () => clearInterval(t);
   }, [tab, loadResched]);
+
+  // Optional: if Missive says the viewer is Solomon, open his tab first.
+  useEffect(() => {
+    const M = missive();
+    if (!M?.fetchUsers) return;
+    void M.fetchUsers()
+      .then((users: Array<{ me?: boolean; email?: string; first_name?: string; last_name?: string; display_name?: string; name?: string }>) => {
+        const me = Array.isArray(users) ? users.find((u) => u.me) : null;
+        if (missiveViewerIsSolomon(me)) {
+          setSolomonViewer(true);
+          setTab("solomon");
+        }
+      })
+      .catch(() => {
+        // Name matching is a nicety; Mia's default Confirms tab stays put.
+      });
+  }, []);
 
   // Current Thread Match via Missive JS.
   useEffect(() => {
@@ -1523,12 +1561,18 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
     );
   }
 
-  const active = tab === "confirms" ? confirms : tab === "today" ? today : null;
+  const experimentOn = !!(confirms?.solomonExperiment || today?.solomonExperiment);
+  const miaConfirms = (confirms?.items ?? []).filter((c) => !experimentOn || !c.solomonOwned);
+  const solomonConfirms = experimentOn ? (confirms?.items ?? []).filter((c) => c.solomonOwned) : [];
+  const solomonToday = experimentOn ? (today?.items ?? []).filter((c) => c.solomonOwned) : [];
+  const solomonTabCount = solomonConfirms.length + solomonToday.length;
+
+  const active = tab === "confirms" || tab === "solomon" ? confirms : tab === "today" ? today : null;
   const fetchedLabel = active?.fetchedAt ? fmtTime(active.fetchedAt, ET) : null;
 
   // Confirms sections
   const filtered =
-    confirms?.items.filter((c) => matchesFilters(c, closerFilter, statusFilter, search)) ?? [];
+    miaConfirms.filter((c) => matchesFilters(c, closerFilter, statusFilter, search));
   const needsCall = filtered
     .filter(
       (c) =>
@@ -1541,10 +1585,10 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
   const exhausted = filtered
     .filter((c) => c.confirmStatus !== "confirmed" && c.confirmStatus !== "cancelled" && c.callAttempts >= 3)
     .sort((a, b) => (a.demoDate || "").localeCompare(b.demoDate || ""));
-  const confirmedCards = (confirms?.items ?? []).filter(
+  const confirmedCards = miaConfirms.filter(
     (c) => c.confirmStatus === "confirmed" && matchesFilters(c, closerFilter, "all", search)
   );
-  const cancelledCards = (confirms?.items ?? []).filter(
+  const cancelledCards = miaConfirms.filter(
     (c) =>
       (c.confirmStatus === "cancelled" ||
         c.confirmStatus === "reschedule_requested" ||
@@ -1604,7 +1648,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
       ...orderedCancelled,
     ].map((c) => c.sourceKey);
     const seen = new Set(displayed);
-    for (const item of confirms?.items ?? []) {
+    for (const item of miaConfirms) {
       if (!seen.has(item.sourceKey)) displayed.push(item.sourceKey);
     }
     return displayed;
@@ -1635,6 +1679,9 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 4 }}>
                 <Badge tone="muted">{thread.prospect.closerName || "Unassigned · Shared"}</Badge>
+                {thread.prospect.solomonOwned && (
+                  <Badge tone="amber">Solomon confirms · do not call</Badge>
+                )}
                 {thread.item && (
                   <>
                     <Badge tone={thread.item.confirmStatus === "confirmed" ? "green" : "muted"}>
@@ -1711,21 +1758,36 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
       )}
 
       {/* ── Tabs ── */}
-      <div style={{ display: "flex", gap: 4, marginBottom: 8 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 8 }}>
         {(
           [
             ["confirms", `Confirms · ${confirms?.stats.total ?? "…"}`],
             ["today", `Today · ${today?.stats.total ?? "…"}`],
             ["reschedules", `Resched · ${resched?.open.length ?? "…"}`],
+            ...(experimentOn
+              ? ([["solomon", `${SOLOMON_EXPERIMENT.tabLabel} · ${solomonTabCount}`]] as const)
+              : []),
           ] as const
         ).map(([key, label]) => (
           <button
             key={key}
             style={{
               ...S.btn,
-              flex: 1,
+              flex: "1 1 22%",
+              minWidth: 0,
+              padding: "4px 3px",
+              fontSize: 10,
+              whiteSpace: "nowrap",
               fontWeight: tab === key ? 700 : 400,
-              background: tab === key ? "var(--missive-light-blue-color)" : "var(--missive-light-active-color)",
+              background:
+                tab === key
+                  ? key === "solomon"
+                    ? "var(--missive-light-orange-color)"
+                    : "var(--missive-light-blue-color)"
+                  : key === "solomon"
+                    ? "var(--missive-light-orange-color)"
+                    : "var(--missive-light-active-color)",
+              color: key === "solomon" ? "var(--missive-orange-color)" : "var(--missive-text-color-a)",
             }}
             onClick={() => setTab(key)}
           >
@@ -1842,8 +1904,8 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
           </div>
           <div style={{ ...S.muted, fontSize: 11, marginBottom: 6 }}>
             {sendblueCoverageLabel(
-              linkedMissiveThreadCount(confirms.items ?? []),
-              confirms.items.length
+              linkedMissiveThreadCount(miaConfirms),
+              miaConfirms.length
             )}
           </div>
 
@@ -1948,6 +2010,71 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
               )}
             />
           </Section>
+        </>
+      )}
+
+      {/* ── Solomon experiment tab ── */}
+      {tab === "solomon" && experimentOn && (
+        <>
+          <div
+            style={{
+              ...S.card,
+              borderColor: "var(--missive-orange-color)",
+              background: "var(--missive-light-orange-color)",
+              fontSize: 12,
+            }}
+          >
+            <b>Solomon&apos;s confirmation calls</b>
+            <div style={S.muted}>
+              {solomonViewer
+                ? "Your demos for today and the next demo day. Log calls and mark confirmed here."
+                : "Mia: do not call these. Solomon is confirming his own demos during this experiment."}
+            </div>
+          </div>
+          <div style={{ marginBottom: 6 }}>
+            <b>Today · {today ? dayHeading(today.day) : "…"}</b>{" "}
+            <span style={S.muted}>{solomonToday.length} demo{solomonToday.length === 1 ? "" : "s"}</span>
+          </div>
+          {solomonToday.map((c) => (
+            <DemoCard
+              key={`today-${c.sourceKey}`}
+              card={c}
+              mode="today"
+              now={now}
+              onAction={patchItem}
+              onNoShow={noShowToReschedule}
+              onOpenChat={openChat}
+              resetKey={conversationKey}
+              loggedBy="solomon"
+            />
+          ))}
+          {solomonToday.length === 0 && (
+            <div style={{ ...S.muted, padding: 8 }}>No Solomon demos today.</div>
+          )}
+          <div style={{ margin: "10px 0 6px" }}>
+            <b>
+              {confirms?.mode === "next" ? "Next Demo Day · " : ""}
+              {confirms ? dayHeading(confirms.day) : "…"}
+            </b>{" "}
+            <span style={S.muted}>
+              {solomonConfirms.length} confirm{solomonConfirms.length === 1 ? "" : "s"}
+            </span>
+          </div>
+          {solomonConfirms.map((c) => (
+            <DemoCard
+              key={`confirms-${c.sourceKey}`}
+              card={c}
+              mode="confirms"
+              now={now}
+              onAction={patchItem}
+              onOpenChat={openChat}
+              resetKey={conversationKey}
+              loggedBy="solomon"
+            />
+          ))}
+          {solomonConfirms.length === 0 && (
+            <div style={{ ...S.muted, padding: 8 }}>No Solomon confirms on this demo day.</div>
+          )}
         </>
       )}
 

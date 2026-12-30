@@ -14,6 +14,7 @@ import { normalizePhone10 } from "@/lib/demo-coordinator/keys";
 import { etDateString } from "@/lib/demo-coordinator/et-days";
 import { normalizeCallLog } from "@/lib/demo-coordinator/call-log";
 import { getConversationMessages, missiveEnabled } from "@/lib/missive";
+import { isSolomonOwnedDemo, solomonExperimentEnabled } from "@/lib/demo-coordinator/solomon-experiment";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 30;
@@ -27,6 +28,8 @@ const bookingSelect = {
   listingAddress: true,
   demoDate: true,
   demo: { select: { status: true, closer: { select: { name: true } } } },
+  setterId: true,
+  setter: { select: { id: true, name: true } },
 } as const;
 
 async function groupFromConversation(conversationId: string): Promise<string | null> {
@@ -194,6 +197,12 @@ export async function GET(request: NextRequest) {
             demoDateEt: etDateString(booking.demoDate),
             demoStatus: booking.demo?.status ?? null,
             closerName: booking.demo?.closer?.name?.split(/\s+/)[0] ?? null,
+            setterId: booking.setterId ?? booking.setter?.id ?? null,
+            setterName: booking.setter?.name ?? null,
+            solomonOwned: isSolomonOwnedDemo({
+              setterId: booking.setterId ?? booking.setter?.id ?? null,
+              setterName: booking.setter?.name ?? null,
+            }),
           }
         : null,
       item: item
@@ -209,6 +218,7 @@ export async function GET(request: NextRequest) {
           }
         : null,
       lastOutbound,
+      solomonExperiment: solomonExperimentEnabled(),
     });
   } catch (err) {
     if (isMissingTableError(err)) {

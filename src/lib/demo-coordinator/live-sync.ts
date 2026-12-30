@@ -33,6 +33,11 @@ import {
   type GcalSourceItem,
   type GroupRowLite,
 } from "./live-demos";
+import {
+  bookedByFromDescription,
+  bookedByFromQna,
+  isSolomonOwnedDemo,
+} from "./solomon-experiment";
 
 const SOURCE_TIMEOUT_MS = 6000;
 const CACHE_TTL_MS = 60_000;
@@ -51,6 +56,10 @@ export interface LiveDemoDisplay {
   prospectTimezone: string | null;
   listingAddress: string | null;
   addressKind: "listing" | "area_only" | "none";
+  setterId: string | null;
+  setterName: string | null;
+  bookedBy: string | null;
+  solomonOwned: boolean;
   closerName: "Colin" | "Matthew" | null;
   calendarLabel: string | null;
   htmlLink: string | null;
@@ -170,6 +179,7 @@ async function fetchCalendlyDemos(startUtc: Date, endUtc: Date): Promise<Calendl
         prospectPhone: phoneQ?.answer || null,
         prospectTimezone: invitee.timezone || null,
         listingAddress: listingAddressFromQna(qna),
+        bookedBy: bookedByFromQna(qna),
       } satisfies CalendlySourceItem;
     })
   ).filter((x): x is CalendlySourceItem => x !== null);
@@ -299,6 +309,7 @@ async function fetchGcalDemos(
           prospectName: displayProspectName(gcalProspectName(summary), null, external[0]?.email || null),
           prospectEmail: external[0]?.email || null,
           prospectPhone: (description.match(/Phone Number:\s*(.+)/i)?.[1] || "").trim() || null,
+          bookedBy: bookedByFromDescription(description),
         });
       }
     } catch {
@@ -363,6 +374,8 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
       createdAt: true,
       source: true,
       demo: { select: { status: true, closer: { select: { name: true } } } },
+      setterId: true,
+      setter: { select: { id: true, name: true } },
     },
   });
 
@@ -470,6 +483,14 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
       prospectTimezone: m.prospectTimezone || booking?.prospectTimezone || null,
       listingAddress: addressKind === "listing" ? listingAddress : areaOnly,
       addressKind,
+      setterId: booking?.setterId ?? booking?.setter?.id ?? null,
+      setterName: booking?.setter?.name ?? null,
+      bookedBy: m.bookedBy,
+      solomonOwned: isSolomonOwnedDemo({
+        setterId: booking?.setterId ?? booking?.setter?.id ?? null,
+        setterName: booking?.setter?.name ?? null,
+        bookedBy: m.bookedBy,
+      }),
       closerName: label.closerName,
       calendarLabel: label.calendarLabel,
       htmlLink: m.htmlLink,
@@ -522,6 +543,13 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
       prospectTimezone: b.prospectTimezone,
       listingAddress: b.listingAddress || areaOnly,
       addressKind: b.listingAddress ? "listing" : areaOnly ? "area_only" : "none",
+      setterId: b.setterId ?? b.setter?.id ?? null,
+      setterName: b.setter?.name ?? null,
+      bookedBy: null,
+      solomonOwned: isSolomonOwnedDemo({
+        setterId: b.setterId ?? b.setter?.id ?? null,
+        setterName: b.setter?.name ?? null,
+      }),
       closerName: label.closerName,
       calendarLabel: label.calendarLabel,
       htmlLink: null,
@@ -588,7 +616,18 @@ export async function demoDaysAhead(now: Date): Promise<Set<string>> {
       supersededAt: null,
       demo: { status: "pending" },
     },
-    select: { demoDate: true },
+    select: {
+      demoDate: true,
+      setterId: true,
+      setter: { select: { id: true, name: true } },
+    },
   });
-  return new Set(bookings.map((b) => etDateString(b.demoDate)));
+  const miaDays = bookings.filter(
+    (b) =>
+      !isSolomonOwnedDemo({
+        setterId: b.setterId ?? b.setter?.id ?? null,
+        setterName: b.setter?.name ?? null,
+      })
+  );
+  return new Set(miaDays.map((b) => etDateString(b.demoDate)));
 }

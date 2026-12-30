@@ -20,6 +20,8 @@ export interface CallLogEntry {
   n: number; // 1-based position, always contiguous
   at: string; // ISO8601
   outcome: CallOutcome;
+  /** Who logged the call. "solomon" marks the confirmation experiment. */
+  by?: string;
 }
 
 export function isCallOutcome(value: unknown): value is CallOutcome {
@@ -34,15 +36,17 @@ export function normalizeCallLog(raw: unknown): CallLogEntry[] {
     if (!item || typeof item !== "object") continue;
     const at = (item as { at?: unknown }).at;
     const outcome = (item as { outcome?: unknown }).outcome;
+    const byRaw = (item as { by?: unknown }).by;
     if (typeof at !== "string" || !isCallOutcome(outcome)) continue;
-    entries.push({ n: entries.length + 1, at, outcome });
+    const by = typeof byRaw === "string" && byRaw.trim() ? byRaw.trim().slice(0, 40) : undefined;
+    entries.push({ n: entries.length + 1, at, outcome, ...(by ? { by } : {}) });
     if (entries.length >= MAX_CALLS) break;
   }
   return entries;
 }
 
 export type CallLogAction =
-  | { type: "logCall"; outcome: CallOutcome; at: string }
+  | { type: "logCall"; outcome: CallOutcome; at: string; by?: string }
   | { type: "editCall"; n: number; outcome: CallOutcome }
   | { type: "removeCall"; n: number };
 
@@ -56,7 +60,8 @@ export function applyCallAction(current: CallLogEntry[], action: CallLogAction):
   if (action.type === "logCall") {
     if (!isCallOutcome(action.outcome)) return { ok: false, error: "bad_outcome" };
     if (log.length >= MAX_CALLS) return { ok: false, error: "max_calls" };
-    const next = [...log, { n: log.length + 1, at: action.at, outcome: action.outcome }];
+    const by = typeof action.by === "string" && action.by.trim() ? action.by.trim().slice(0, 40) : undefined;
+    const next = [...log, { n: log.length + 1, at: action.at, outcome: action.outcome, ...(by ? { by } : {}) }];
     return { ok: true, log: next, attempts: next.length };
   }
   if (action.type === "editCall") {

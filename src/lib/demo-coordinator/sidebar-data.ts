@@ -15,6 +15,11 @@ import {
   mergeSameDayDuplicateRows,
 } from "./live-demos";
 import { coordinatorConfirmStatus, isMiaConfirmed } from "./confirm-status";
+import {
+  isSolomonOwnedDemo,
+  partitionSolomonItems,
+  solomonExperimentEnabled,
+} from "./solomon-experiment";
 
 export interface SidebarDemoCard {
   itemId: string | null; // DemoCoordinatorItem id (null only in degraded pre-migration reads)
@@ -47,6 +52,10 @@ export interface SidebarDemoCard {
   confirmStatus: string;
   notes: string | null;
   sources: string[];
+  setterId: string | null;
+  setterName: string | null;
+  bookedBy: string | null;
+  solomonOwned: boolean;
 }
 
 export interface DemosPayload {
@@ -65,6 +74,8 @@ export interface DemosPayload {
   };
   liveSyncError: string | null;
   fetchedAt: string;
+  solomonExperiment: boolean;
+  solomonCount: number;
 }
 
 export async function resolveDayParam(
@@ -139,6 +150,10 @@ function toCard(
     }),
     notes: stored?.notes ?? null,
     sources: live?.sources ?? stored?.sources ?? [],
+    setterId: live?.setterId ?? null,
+    setterName: live?.setterName ?? null,
+    bookedBy: live?.bookedBy ?? null,
+    solomonOwned: live?.solomonOwned ?? false,
   };
 }
 
@@ -179,12 +194,24 @@ export async function getDemosPayload(
   const storedByKey = new Map(stored.map((s) => [s.sourceKey, s]));
   const storedBookingIds = stored.map((s) => s.bookingId).filter((id): id is string => !!id);
   const inviteByBooking = new Map<string, string | null>();
+  const setterByBooking = new Map<string, { setterId: string | null; setterName: string | null }>();
   if (storedBookingIds.length) {
     const inviteRows = await prisma.booking.findMany({
       where: { id: { in: storedBookingIds } },
-      select: { id: true, inviteStatus: true },
+      select: {
+        id: true,
+        inviteStatus: true,
+        setterId: true,
+        setter: { select: { id: true, name: true } },
+      },
     });
-    for (const row of inviteRows) inviteByBooking.set(row.id, row.inviteStatus);
+    for (const row of inviteRows) {
+      inviteByBooking.set(row.id, row.inviteStatus);
+      setterByBooking.set(row.id, {
+        setterId: row.setterId ?? row.setter?.id ?? null,
+        setterName: row.setter?.name ?? null,
+      });
+    }
   }
   const groupIds = [
     ...new Set(
@@ -225,6 +252,16 @@ export async function getDemosPayload(
     );
     if (!storedCard.inviteStatus && s.bookingId) {
       storedCard.inviteStatus = inviteByBooking.get(s.bookingId) ?? null;
+    }
+    if (s.bookingId) {
+      const setter = setterByBooking.get(s.bookingId);
+      storedCard.setterId = setter?.setterId ?? storedCard.setterId;
+      storedCard.setterName = setter?.setterName ?? storedCard.setterName;
+      storedCard.solomonOwned = isSolomonOwnedDemo({
+        setterId: storedCard.setterId,
+        setterName: storedCard.setterName,
+        bookedBy: storedCard.bookedBy,
+      });
     }
     storedOnly.push(storedCard);
   }
@@ -292,14 +329,22 @@ export async function getDemosPayload(
     return at - bt;
   });
 
+  const experimentOn = solomonExperimentEnabled();
+  const split = partitionSolomonItems(cards);
+  // Confirms / Next Demo Day stats are Mia's call list. Today still counts
+  // every demo (Solomon's stay visible there, just marked).
+  const statsItems = meta.mode === "today" ? cards : experimentOn ? split.mia : cards;
+
   return {
     day: ymd,
     mode: meta.mode,
     skippedDays: meta.skippedDays,
     items: cards,
-    stats: computeStats(cards),
+    stats: computeStats(statsItems),
     liveSyncError: live.liveSyncError,
     fetchedAt: live.fetchedAt,
+    solomonExperiment: experimentOn,
+    solomonCount: experimentOn ? split.solomon.length : 0,
   };
 }
 

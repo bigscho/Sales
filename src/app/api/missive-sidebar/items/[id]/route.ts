@@ -21,6 +21,7 @@ import {
 import { canApplyConfirmStatusPatch } from "@/lib/demo-coordinator/confirm-status";
 import { setConversationLabelsBatch } from "@/lib/missive";
 import { sameDayRescheduleLabelIds } from "@/lib/demo-coordinator/missive-labels";
+import { isSolomonOwnedDemo, solomonExperimentEnabled } from "@/lib/demo-coordinator/solomon-experiment";
 
 export const dynamic = "force-dynamic";
 
@@ -43,6 +44,7 @@ interface PatchBody {
   rebooked?: boolean;
   rebookedFor?: string | null;
   seen?: boolean;
+  loggedBy?: string;
 }
 
 async function syncSameDayLabel(groupId: string | null, add: boolean): Promise<void> {
@@ -98,9 +100,10 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
         return sidebarJson({ error: "bad_outcome" }, { status: 400 });
       }
       const outcome = body.outcome as CallOutcome;
+      const loggedBy = await solomonCallAttribution(existing, body.loggedBy);
       const action: CallLogAction =
         body.action === "logCall"
-          ? { type: "logCall", outcome, at: body.at || new Date().toISOString() }
+          ? { type: "logCall", outcome, at: body.at || new Date().toISOString(), ...(loggedBy ? { by: loggedBy } : {}) }
           : body.action === "editCall"
             ? { type: "editCall", n: body.n ?? -1, outcome }
             : { type: "removeCall", n: body.n ?? -1 };
@@ -200,6 +203,28 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
     console.error("sidebar item patch failed:", err instanceof Error ? err.message : "error");
     return sidebarJson({ error: "unavailable" }, { status: 503 });
   }
+}
+
+/** Stamp "solomon" on a call only when the experiment is on and this item is his. */
+async function solomonCallAttribution(
+  item: { bookingId: string | null },
+  loggedBy: string | undefined
+): Promise<string | null> {
+  if (loggedBy !== "solomon" || !solomonExperimentEnabled()) return null;
+  if (!item.bookingId) return "solomon";
+  const booking = await prisma.booking.findUnique({
+    where: { id: item.bookingId },
+    select: { setterId: true, setter: { select: { id: true, name: true } } },
+  });
+  if (
+    isSolomonOwnedDemo({
+      setterId: booking?.setterId ?? booking?.setter?.id ?? null,
+      setterName: booking?.setter?.name ?? null,
+    })
+  ) {
+    return "solomon";
+  }
+  return null;
 }
 
 class CallLogRejection extends Error {

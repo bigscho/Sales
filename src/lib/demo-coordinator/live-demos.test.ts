@@ -31,6 +31,7 @@ const calendly = (over: Partial<CalendlySourceItem> = {}): CalendlySourceItem =>
   prospectPhone: "+1 425-870-6396",
   prospectTimezone: "America/New_York",
   listingAddress: "123 Main St",
+  bookedBy: null,
   ...over,
 });
 
@@ -49,6 +50,7 @@ const gcal = (over: Partial<GcalSourceItem> = {}): GcalSourceItem => ({
   prospectName: "Daysi Quiles",
   prospectEmail: "daysi@example.com",
   prospectPhone: null,
+  bookedBy: null,
   ...over,
 });
 
@@ -225,6 +227,19 @@ test("Calendly event + its GCal copy dedupe via external_id", () => {
   assert.deepEqual(merged[0].sources, ["calendly", "gcal"]);
   assert.equal(merged[0].htmlLink, "https://calendar.google.com/event?eid=abc");
   assert.equal(merged[0].gcalEventId, "gev1");
+});
+
+test("merged live rows keep Calendly Booked by, then the GCal fallback", () => {
+  const fromCalendly = mergeCalendlyAndGcal(
+    [calendly({ externalId: "gev1", bookedBy: "SG" })],
+    [gcal({ bookedBy: "Cal" })]
+  );
+  assert.equal(fromCalendly[0].bookedBy, "SG");
+  const fromGcal = mergeCalendlyAndGcal(
+    [calendly({ externalId: "gev1", bookedBy: null })],
+    [gcal({ bookedBy: "Solomon Gerges" })]
+  );
+  assert.equal(fromGcal[0].bookedBy, "Solomon Gerges");
 });
 
 test("Calendly event + its GCal copy dedupe via email + 60s when external_id is missing", () => {

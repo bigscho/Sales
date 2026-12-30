@@ -28,6 +28,8 @@ export interface CalendlySourceItem {
   prospectPhone: string | null;
   prospectTimezone: string | null;
   listingAddress: string | null;
+  /** Calendly "Booked by" answer, when the invitee Q&A has it. */
+  bookedBy: string | null;
 }
 
 export interface GcalSourceItem {
@@ -47,6 +49,8 @@ export interface GcalSourceItem {
   prospectName: string;
   prospectEmail: string | null;
   prospectPhone: string | null;
+  /** GCal "Booked by:" line, when the description has it. */
+  bookedBy: string | null;
 }
 
 /** One live demo after merging, before the DB overlay. */
@@ -63,6 +67,7 @@ export interface MergedLiveDemo {
   hostEmail: string | null;
   htmlLink: string | null;
   sources: ("calendly" | "gcal")[];
+  bookedBy: string | null;
 }
 
 // === Filters ===
@@ -219,6 +224,7 @@ export function mergeCalendlyAndGcal(
       hostEmail: normalizeEmail(c.hostEmail),
       htmlLink: twin?.htmlLink || null,
       sources: twin ? ["calendly", "gcal"] : ["calendly"],
+      bookedBy: c.bookedBy || twin?.bookedBy || null,
     });
   }
 
@@ -236,6 +242,7 @@ export function mergeCalendlyAndGcal(
       hostEmail: normalizeEmail(g.calendarEmail),
       htmlLink: g.htmlLink,
       sources: ["gcal"],
+      bookedBy: g.bookedBy || null,
     });
   }
 
@@ -431,6 +438,8 @@ export interface BookingRowLite {
   createdAt: Date;
   source: string;
   demo: { status: string; closer: { name: string } | null } | null;
+  setterId?: string | null;
+  setter?: { id: string; name: string } | null;
 }
 
 export interface GroupRowLite {
