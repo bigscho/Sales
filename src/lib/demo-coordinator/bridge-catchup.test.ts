@@ -13,7 +13,7 @@ test("catch-up forwards oldest first, once, and only queues today's reschedules"
   const bridge: BridgeDeps = {
     enabled: () => true,
     now: () => NOW,
-    route: async (_id, message) => message.is_outbound ? "context" : "reply",
+    route: async (_id, message) => message.is_outbound ? "context" : "request",
     isDemoLinked: async () => true,
     db: {
       findOutboundByHandle: async () => null,

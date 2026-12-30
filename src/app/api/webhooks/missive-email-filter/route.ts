@@ -22,6 +22,7 @@ import {
   prodEmailFilterLookups,
 } from "@/lib/demo-coordinator/email-filter-prod";
 import { setConversationLabelsBatch } from "@/lib/missive";
+import { emailLabelsFor } from "@/lib/demo-coordinator/email-lifecycle";
 import { rememberEmail, markEmailApplied } from "@/lib/demo-coordinator/email-lifecycle-prod";
 import { demoEmailRouteLabelIds } from "@/lib/demo-coordinator/missive-labels";
 
@@ -74,11 +75,14 @@ export async function POST(request: NextRequest) {
 
     const live = emailFilterEnabled();
     const record = live && demoEmailRouteLabelIds().length ? await rememberEmail(enriched, decision) : null;
+    const labelIds = emailLabelsFor(record ?? {
+      receivedAt: enriched.receivedAt ?? new Date(), kind: decision.kind ?? "rejected",
+    }, new Date());
     const applied = await applyEmailFilterMutations({
       live,
       decision,
       email: enriched,
-      labelIds: demoEmailRouteLabelIds(),
+      labelIds,
       mutations: {
         async label(conversationId, labelIds) {
           if (!record || (record.noticeTime && +record.noticeTime !== +record.demoDate)) return false;
@@ -98,6 +102,7 @@ export async function POST(request: NextRequest) {
       labeled: applied.labeled,
       disposition: applied.disposition,
       dryRun: !live,
+      unifiedInbox: labelIds.includes(process.env.MISSIVE_LABEL_MIA_INBOX_ID || ""),
       conversationId: enriched.conversationId,
       demoKey: decision.demo?.key,
       hasMessageId: !!enriched.messageId,

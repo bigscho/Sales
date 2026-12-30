@@ -2,12 +2,14 @@ import { prisma } from "@/lib/db";
 import { getSharedLabelIds, setConversationLabelsBatch } from "@/lib/missive";
 import { decideEmailFilter, parseIncomingEmailPayload, emailFilterEnabled, type EmailFilterDecision, type IncomingEmail } from "./email-filter";
 import { enrichEmailFromMissive, prodEmailFilterLookups } from "./email-filter-prod";
-import { emailRecord, removableEmailLabels, wantedEmails } from "./email-lifecycle";
+import { emailLabelsFor, emailRecord, removableEmailLabels, wantedEmails } from "./email-lifecycle";
 import { demoEmailRouteLabelIds } from "./missive-labels";
+import { isCurrentCoordinatorDay } from "./et-days";
 import { scheduledDemos } from "./routing-prod";
 
 export async function rememberEmail(email: IncomingEmail, decision: EmailFilterDecision) {
   if (!email.conversationId || !email.messageId) return null;
+  if (email.receivedAt && !isCurrentCoordinatorDay(email.receivedAt, new Date())) return null;
   if (decision.reason === "no_unique_demo" && /\b(?:invite|invitation|demo|reschedule|declined|tentative|appointment|call starting)\b/i.test(email.subject + " " + email.preview)) {
     await prisma.missiveDemoRetry.createMany({
       data: [{ messageId: email.messageId, conversationId: email.conversationId, receivedAt: email.receivedAt ?? new Date() }],
@@ -46,6 +48,7 @@ async function retryEarlyReplies(now: Date) {
   const started = Date.now();
   for (const item of queue) {
     if (Date.now() - started > 10000) break;
+    if (!isCurrentCoordinatorDay(item.receivedAt, now)) continue;
     const email = parseIncomingEmailPayload({
       conversation: { id: item.conversationId }, latest_message: { id: item.messageId },
     });
@@ -102,7 +105,7 @@ export async function reconcileDemoEmails(now: Date) {
       remove = removableEmailLabels(actual);
     }
     if (keep || remove?.length) {
-      const [result] = await setConversationLabelsBatch([{ id, addSharedLabels: keep ? labels : undefined, removeSharedLabels: remove }]);
+      const [result] = await setConversationLabelsBatch([{ id, addSharedLabels: keep ? emailLabelsFor(row, now) : undefined, removeSharedLabels: remove }]);
       if (!result?.ok) continue;
     }
     await markEmailApplied(id, row.messageId, keep);

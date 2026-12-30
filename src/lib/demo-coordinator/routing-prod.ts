@@ -1,3 +1,4 @@
+import { etDateString } from "./et-days";
 import { prisma } from "@/lib/db";
 import { HOUR, type ScheduledDemo } from "./routing";
 import { isNonDemoMeetingText } from "./live-demos";
@@ -18,9 +19,7 @@ export async function scheduledDemos(now: Date, beforeMigration = false): Promis
       select: { ...identity, bookingId: true, sourceKey: true, demoDate: true, groupId: true, closerName: true, confirmStatus: true },
     }),
     prisma.demoCoordinatorItem.findMany({
-      where: { kind: "reschedule", rebookedAt: null, OR: [
-        { demoDate }, { groupId: { not: null }, createdAt: { gte: demoDate.gte } },
-      ] },
+      where: { kind: "reschedule", rebookedAt: null, listDateEt: etDateString(now) },
       select: { sourceKey: true, groupId: true },
     }),
   ]);

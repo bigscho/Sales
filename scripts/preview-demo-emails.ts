@@ -4,7 +4,8 @@ import { prisma } from "../src/lib/db";
 import { getConversationMessages } from "../src/lib/missive";
 import { decideEmailFilter, isInternalTeamEmail, parseIncomingEmailPayload } from "../src/lib/demo-coordinator/email-filter";
 import { enrichEmailFromMissive, prodEmailFilterLookups } from "../src/lib/demo-coordinator/email-filter-prod";
-import { emailRecord, removableEmailLabels, wantedEmails } from "../src/lib/demo-coordinator/email-lifecycle";
+import { isCurrentCoordinatorDay } from "../src/lib/demo-coordinator/et-days";
+import { needsChange, emailRecord, removableEmailLabels, wantedEmails } from "../src/lib/demo-coordinator/email-lifecycle";
 import type { MissiveDemoEmail } from "@prisma/client";
 
 interface Conversation {
@@ -65,13 +66,18 @@ async function main() {
   }
   const wanted = wantedEmails(candidates, demos, now);
   for (const row of candidates) {
-    plan.set(row.conversationId, { action: wanted.has(row.conversationId) ? "keep" : "remove", reason: row.reason });
+    const action = wanted.has(row.conversationId) ? (needsChange(row.kind) ? "action" : "reference") : "remove";
+    const reason = isCurrentCoordinatorDay(row.receivedAt, now) ? row.reason : "prior_day";
+    plan.set(row.conversationId, { action, reason });
   }
   const totals: Record<string, number> = {};
   for (const [id, { action, reason }] of plan) {
     totals[action] = (totals[action] || 0) + 1;
     const labels = existing.get(id)!.shared_labels.map(l => l.id);
-    console.log(JSON.stringify({ id, action, reason, wouldRemove: action === "remove" ? removableEmailLabels(labels) : [] }));
+    const removable = removableEmailLabels(labels);
+    const wouldRemove = action === "remove" ? removable : action === "reference"
+      ? removable.filter(l => l === process.env.MISSIVE_LABEL_MIA_INBOX_ID) : [];
+    console.log(JSON.stringify({ id, action, reason, wouldRemove }));
   }
   console.log(JSON.stringify({ dryRun: true, at: now, count: plan.size, totals }));
 }

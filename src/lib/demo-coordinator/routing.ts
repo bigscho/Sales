@@ -65,13 +65,18 @@ export function demoRelevance(input: {
   if (/\b(?:reconnect|recap)\b/i.test(subject) || negative.test(body) && !explicit) return "unrelated";
   if ((input.promo || promoContext(subject) || promoContext(body) || promoContext(previous)) && !explicit) return "unrelated";
   const context = coordination.test(subject) || coordination.test(previous) || scheduling.test(previous);
-  const request = detectRescheduleIntent(body) || /\b(?:canceling|cancelling|rebook|can't attend|cannot do today|won't work|not gonna be able to make)\b/i.test(body);
+  const request = detectRescheduleIntent(body);
   const linkedReply = context && (answer.test(body) || scheduling.test(body));
+  // A new choice of slot needs action. An RSVP to the booked time does not.
+  const changingTime = /\b(?:reschedul(?:e|ing)|rebook|move (?:it|this|the|our|your)|another time|different time|instead)\b/i;
+  const changeAnswer = (changingTime.test(previous) || changingTime.test(subject)) &&
+    (answer.test(body) || timeReply.test(body) || scheduling.test(body)) &&
+    !/\b(?:see you|no need to|already (?:rescheduled|rebooked)|confirmed|all set)\b/i.test(body);
   if (!activeDemo(demo, now) && !demo.openRequest) {
-    return (request && (explicit || context)) || (linkedReply && /reschedul|rebook/i.test(previous))
+    return (request && (explicit || context || channel !== "email")) || changeAnswer
       ? "request" : "unrelated";
   }
-  if (request) return "request";
+  if (request || changeAnswer) return "request";
   if ((demo.openRequest || context || channel === "group") && timeReply.test(body)) return "reply";
   if (attendanceProblem.test(body) && (context || channel !== "email")) return "reply";
   if (explicit || scheduling.test(body) || linkedReply) return "reply";

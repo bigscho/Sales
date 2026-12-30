@@ -66,7 +66,7 @@ function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, Direc
       const demo = textDemo(await snapshot, groupId, group?.bookingId ?? null, phones, now);
       if (!demo || await isDemoClient(demo, lookups)) return false;
       const open = !demo.openRequest && await prisma.demoCoordinatorItem.findFirst({
-        where: { kind: "reschedule", groupId, rebookedAt: null, createdAt: { gte: new Date(+now - 14 * 86400000) } },
+        where: { kind: "reschedule", groupId, rebookedAt: null, listDateEt: etDateString(now) },
         select: { id: true },
       });
       linked.set(groupId, open ? { ...demo, openRequest: true } : demo);
@@ -136,14 +136,14 @@ function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, Direc
       async upsertConversation(groupId, reason) {
         const dm = direct.get(groupId);
         const route = {
-          demoKey: linked.get(groupId)!.key, routeReason: reason, routedAt: reason === "context" ? null : now,
+          demoKey: linked.get(groupId)!.key, routeReason: reason, routedAt: reason === "request" ? now : null,
           directPhone: dm?.phone, directLine: dm?.line,
         };
         return prisma.missiveConversation.upsert({
           where: { groupId },
           create: { groupId, ...route },
-          // Team messages must neither reset the activity clock nor erase a request.
-          update: reason === "context" ? {} : route,
+          // Ordinary replies cannot renew or erase a request.
+          update: reason === "request" ? route : {},
           select: { missiveConversationId: true },
         });
       },
@@ -183,7 +183,8 @@ function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, Direc
     post: (opts) => postCustomChannelMessage(opts),
     async onRescheduleIntent(intent, groupId, conversationId) {
       const demo = linked.get(groupId)!;
-      await upsertRescheduleItem({
+      const item = await upsertRescheduleItem({
+        now,
         sourceKey: demo.key,
         bookingId: demo.key.startsWith("booking:") ? demo.key.slice(8) : null,
         demoDate: demo.demoDate,
@@ -196,7 +197,7 @@ function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, Direc
         addedBy: "sendblue_inbound",
       });
       const labels = sameDayRescheduleLabelIds();
-      if (conversationId && labels.length) {
+      if (!item.rebookedAt && conversationId && labels.length) {
         await setConversationLabelsBatch([{ id: conversationId, addSharedLabels: labels }]);
       }
     },

@@ -1,23 +1,36 @@
 import type { MissiveDemoEmail } from "@prisma/client";
 import type { EmailFilterDecision, IncomingEmail } from "./email-filter";
 import { activeDemo, type ScheduledDemo } from "./routing";
+import { isCurrentCoordinatorDay } from "./et-days";
 import { demoEmailRouteLabelIds, type LabelEnv } from "./missive-labels";
+
+export function needsChange(kind: string) {
+  return kind === "request" || kind === "cancel";
+}
+
+// Demo Emails is a reference view. Only today's changes go to Demos.
+export function emailLabelsFor(row: Pick<MissiveDemoEmail, "receivedAt" | "kind">, now: Date, env: LabelEnv = process.env) {
+  if (!isCurrentCoordinatorDay(row.receivedAt, now) || row.kind === "rejected") return [];
+  return demoEmailRouteLabelIds(env).filter(id => id !== env.MISSIVE_LABEL_MIA_INBOX_ID || needsChange(row.kind));
+}
 
 export function emailRecord(email: IncomingEmail, decision: EmailFilterDecision, now: Date, old?: MissiveDemoEmail | null): MissiveDemoEmail | null {
   const { conversationId, messageId } = email;
   const receivedAt = email.receivedAt ?? now;
   if (!conversationId || !messageId || (old && (old.messageId === messageId || old.receivedAt >= receivedAt))) return null;
   const { demo, kind } = decision;
+  // Ordinary follow-ups cannot bump a request across midnight, or replace
+  // its reason while it is still waiting for the next reconciliation.
+  if (old && needsChange(old.kind) && (old.labeled || old.dirty) && !needsChange(kind || "")) return null;
   if (!demo || !kind) {
     // Never turn a transport/lookup failure or an out-of-scope webhook into a removal.
     if (!old || (!decision.reason.startsWith("existing_client_") && !["promo_reply", "hiring_or_ops", "client_ops_pattern", "not_demo_coordination",
       "ai_not_demo", "reconnect"].includes(decision.reason))) return null;
-    if (old.kind === "cancel" || old.kind === "request") return null;
     return { ...old, receivedAt, messageId, kind: "rejected", reason: decision.reason, dirty: true };
   }
   return {
     conversationId, messageId, receivedAt, demoKey: demo.key, demoDate: demo.demoDate,
-    kind: old?.demoKey === demo.key && old.kind === "request" && kind === "reply" ? "request" : kind,
+    kind,
     noticeTime: decision.noticeTime ?? null, reason: decision.reason,
     labeled: old?.labeled ?? false, dirty: true,
   };
@@ -29,10 +42,11 @@ export function wantedEmails(rows: MissiveDemoEmail[], demos: ScheduledDemo[], n
   const notices = new Set<string>();
   const ordered = [...rows].sort((a, b) => +b.receivedAt - +a.receivedAt || a.conversationId.localeCompare(b.conversationId));
   for (const row of ordered) {
+    if (!isCurrentCoordinatorDay(row.receivedAt, now)) continue;
     const demo = current.get(row.demoKey);
     if (row.kind === "rejected" || resolved.has(row.demoKey) || demo?.status === "showed" || demo?.status === "rescheduled") continue;
     const moved = demo && +demo.demoDate !== +row.demoDate;
-    if (row.kind === "request" || row.kind === "cancel") {
+    if (needsChange(row.kind)) {
       if (moved && !demo.openRequest) continue;
     } else {
       if (!demo || !activeDemo(demo, now)) continue;
@@ -53,7 +67,7 @@ export function wantedEmails(rows: MissiveDemoEmail[], demos: ScheduledDemo[], n
 }
 
 export function removableEmailLabels(actual: string[], env: LabelEnv = process.env) {
-  const keepParent = [env.MISSIVE_LABEL_TODAYS_DEMOS_ID, env.MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID,
-    env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID].some(id => !id || actual.includes(id));
+  const open = env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
+  const keepParent = !open || actual.includes(open);
   return demoEmailRouteLabelIds(env).filter(id => actual.includes(id) && (!keepParent || id !== env.MISSIVE_LABEL_MIA_INBOX_ID));
 }

@@ -18,6 +18,11 @@ export function etDateString(date: Date): string {
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
+/** Use the provider's event day, even for retries delivered after midnight. */
+export function isCurrentCoordinatorDay(at: Date, now: Date): boolean {
+  return Number.isFinite(+at) && etDateString(at) === etDateString(now);
+}
+
 /** Short ET weekday name ("Mon", "Sat") for a YYYY-MM-DD ET calendar date. */
 export function etWeekdayShort(ymd: string): string {
   const { startUtc } = etDayBoundsUtc(ymd);

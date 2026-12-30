@@ -1,26 +1,29 @@
-// Inbound reschedule/cancel intent detection for prospect texts. Pure string
-// logic — the SendBlue webhook calls this on inbound non-reaction group
-// messages only. Deliberately conservative: a false "reschedule" puts noise on
-// the coordinator's queue, but the queue is human-reviewed, so common phrasings
-// are matched while pure pleasantries ("can't wait", "running late") are not.
+// Shared change signals for linked demo mail and texts. Classify only the
+// sender's own words. The caller checks booking state, client and team identity.
 
 const CANCEL_PATTERNS: RegExp[] = [
-  /\bcancel\b/i,
+  /\bcancel(?:ing|ling)?\b/i,
   /\bcancelled\b/i,
   /\bcanceled\b/i,
-  /\bnot going to make\b/i,
+  /\b(?:not going to make|won'?t be (?:there|in attendance)|won'?t make it)\b/i,
   /\bwon'?t be able to make\b/i,
 ];
 
 const RESCHEDULE_PATTERNS: RegExp[] = [
-  /\breschedule\b/i,
+  /\b(?:reschedule|rebook)\b/i,
+  /\b(?:can(?:not|'?t)|won'?t be able to|(?:am |will be )?unable to|not (?:going to|gonna) be able to) (?:attend|make it|meet|join|do (?:today|tomorrow|that time))\b/i,
+  /\b(?:that (?:day|time)|today|tomorrow|it|[0-9]{1,2}(?::\d{2})?\s?[ap]m) (?:won'?t|doesn'?t) work\b/i,
+  /\b(?:can|could|would) (?:we|you) (?:move|switch|change|push) (?:it|this|us|to|(?:my|our|the) (?:demo|call|appointment|meeting|time|date))\b/i,
+  /\b(?:need|have) to (?:move|push) (?:it|this|our|the|my|to)\b/i,
+  /\b(?:can|could) we (?:do|meet|try) .{1,36}\binstead\b/i,
+  /\b(?:have|got) (?:a |an )?(?:scheduling )?conflict\b/i,
   /\brescheduling\b/i,
   /\bpostpone\b/i,
   /\bpush back\b/i,
   /\bmove (it|our|the) (call|demo|meeting|time)\b/i,
   /\bcan'?t make (it|the|our|today|tomorrow)\b/i,
   /\bcannot make\b/i,
-  /\bneed to change\b/i,
+  /\bneed to change (?:it|this|(?:(?:our|the|my) )?(?:time|date|appointment|demo|call|meeting))\b/i,
   /\bdifferent time\b/i,
   /\banother time\b/i,
 ];
@@ -34,8 +37,9 @@ const RESCHEDULE_PATTERNS: RegExp[] = [
  */
 export function detectRescheduleIntent(text: string | null | undefined): "cancel" | "reschedule" | null {
   if (!text || typeof text !== "string") return null;
-  const t = text.trim();
-  if (!t) return null;
+  const t = text.trim().replace(/[’‘]/g, "'")
+    .replace(/\b(?:already|no need to|(?:do not|don'?t)(?: need to| want to)?)\s+(?:cancel(?:l?ed)?|reschedul(?:e|ed)|rebook(?:ed)?)\b/gi, "");
+  if (!t || /\b(?:cancel(?:l?ed)?|change) (?:my |the |our )?(?:listing|address|subscription|account|service|campaign|phone number)\b/i.test(t)) return null;
   if (CANCEL_PATTERNS.some((re) => re.test(t))) return "cancel";
   if (RESCHEDULE_PATTERNS.some((re) => re.test(t))) return "reschedule";
   return null;

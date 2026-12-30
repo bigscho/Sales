@@ -16,7 +16,7 @@ import {
   setConversationLabelsBatch,
   type LabelUpdate,
 } from "@/lib/missive";
-import { etDateString, resolveNextDemoDay } from "./et-days";
+import { etDateString, isCurrentCoordinatorDay, resolveNextDemoDay } from "./et-days";
 import { listLiveDemos, demoDaysAhead } from "./live-sync";
 import { upsertConfirmItems } from "./coordinator-items";
 import { coordinatorConversationLabelUpdate } from "./missive-labels";
@@ -219,7 +219,7 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
   const tomorrowLabel = process.env.MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID;
   const sameDayLabel = process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
   const miaInboxLabel = process.env.MISSIVE_LABEL_MIA_INBOX_ID;
-  if (missiveEnabled() && (todayLabel || tomorrowLabel || sameDayLabel)) {
+  if (missiveEnabled() && (todayLabel || tomorrowLabel || sameDayLabel || miaInboxLabel)) {
     await linkActiveDemoConversations(today, nextDemoDay);
     const conversations = await prisma.missiveConversation.findMany({
       where: { missiveConversationId: { not: null } },
@@ -241,19 +241,16 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
       const lookups = prodEmailFilterLookups();
       const clients = new Map<string, boolean>();
       const demoDayByGroup = new Map<string, string>();
-      const recent = new Set<string>();
       for (const conv of conversations) {
         const group = byGroup.get(conv.groupId);
         if (!group && !conv.groupId.startsWith("dm:")) continue;
         const demo = verified.get(conv.groupId) ?? byKey.get(conv.demoKey || "") ?? byKey.get("booking:" + group?.bookingId);
-        if (!demo || (!activeDemo(demo, now) && !demo.openRequest)) continue;
+        if (!demo || !activeDemo(demo, now)) continue;
         const day = etDateString(demo.demoDate);
-        const newActivity = conv.routedAt && +now - +conv.routedAt < 24 * 3600000;
-        if (day !== today && day !== nextDemoDay && !newActivity && !demo.openRequest) continue;
+        if (day !== today && day !== nextDemoDay) continue;
         if (!clients.has(demo.key)) clients.set(demo.key, !!await isDemoClient(demo, lookups));
         if (clients.get(demo.key)) continue;
-        if (activeDemo(demo, now)) demoDayByGroup.set(conv.groupId, day);
-        if (newActivity || demo.openRequest) recent.add(conv.groupId);
+        demoDayByGroup.set(conv.groupId, day);
       }
 
       // Open same-day reschedules per group.
@@ -262,11 +259,18 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
           kind: "reschedule",
           listDateEt: today,
           rebookedAt: null,
-          groupId: { in: groupIds },
         },
-        select: { groupId: true },
+        select: { groupId: true, sourceKey: true },
       });
       const openRescheduleGroups = new Set(openReschedules.map((r) => r.groupId));
+      const openKeys = new Set(openReschedules.map((r) => r.sourceKey));
+      // A direct reply and a group request can share one coordinator row.
+      // Do not promote every conversation associated with that booking.
+      const actionIds = new Set(conversations.filter(c =>
+        openRescheduleGroups.has(c.groupId) ||
+        (c.routeReason === "request" && c.routedAt && isCurrentCoordinatorDay(c.routedAt, now) &&
+         c.demoKey && openKeys.has(c.demoKey))
+      ).map(c => c.missiveConversationId));
 
       const updates: LabelUpdate[] = [];
       for (const conv of conversations) {
@@ -275,11 +279,9 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
         // Monday's confirms so the left rail matches the sidebar.
         const { add, remove } = coordinatorConversationLabelUpdate({
           demoDay,
-          hasActivity: recent.has(conv.groupId),
-          preserveExistingParent: !conv.routeReason,
           today,
           nextDemoDay,
-          hasOpenReschedule: openRescheduleGroups.has(conv.groupId),
+          hasOpenReschedule: actionIds.has(conv.missiveConversationId),
           labels: {
             today: todayLabel,
             tomorrow: tomorrowLabel,

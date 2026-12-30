@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isCurrentCoordinatorDay } from "@/lib/demo-coordinator/et-days";
 import { prisma } from "@/lib/db";
 import { getWeekRange } from "@/lib/utils";
 import { isSelfSourcedViaIdentity, LEAD_SOURCE_FED, LEAD_SOURCE_SELF } from "@/lib/lead-source";
@@ -528,10 +529,13 @@ export async function POST(request: NextRequest) {
             excludeCalendarEventId: calendlyId,
           }),
         });
-        if (queue && (existing || inviteeName || cancelEmail)) {
+        // Webhook retries can arrive the day after the cancellation.
+        const canceledAt = new Date(payload.cancellation?.created_at ?? body.created_at ?? Date.now());
+        if (queue && isCurrentCoordinatorDay(canceledAt, new Date()) && (existing || inviteeName || cancelEmail)) {
           const { lookupGroup } = await import("@/lib/confirmations/worklist");
           const cancelGroupId = existing ? await lookupGroup(existing.id, cancelPhone) : null;
           const item = await upsertRescheduleItem({
+            now: canceledAt,
             sourceKey: canonicalSourceKey(
               existing && !existing.supersededAt
                 ? { bookingId: existing.id }
@@ -553,7 +557,7 @@ export async function POST(request: NextRequest) {
             "@/lib/demo-coordinator/missive-labels"
           );
           const labels = sameDayRescheduleLabelIds();
-          if (labels.length && item.groupId) {
+          if (!item.rebookedAt && labels.length && item.groupId) {
             const conv = await prisma.missiveConversation.findUnique({
               where: { groupId: item.groupId },
             });

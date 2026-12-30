@@ -42,7 +42,7 @@ test("unset MISSIVE_LABEL_MIA_INBOX_ID is a no-op", () => {
   assert.equal(update.remove.includes("lab-demos"), false);
 });
 
-test("recent prospect activity keeps Demos through Tomorrow's Confirms → Today's Demos rollover", () => {
+test("a request expires at rollover even when its demo moves from Tomorrow to Today", () => {
   const labels = {
     today: "lab-today",
     tomorrow: "lab-tomorrow",
@@ -53,11 +53,10 @@ test("recent prospect activity keeps Demos through Tomorrow's Confirms → Today
     demoDay: "2026-12-23",
     today: "2026-12-22",
     nextDemoDay: "2026-12-23",
-    hasOpenReschedule: false,
-    hasActivity: true,
+    hasOpenReschedule: true,
     labels,
   });
-  assert.deepEqual(tomorrow.add, ["lab-tomorrow", "lab-demos"]);
+  assert.deepEqual(tomorrow.add, ["lab-tomorrow", "lab-resched", "lab-demos"]);
   assert.equal(tomorrow.remove.includes("lab-today"), true);
   assert.equal(tomorrow.remove.includes("lab-demos"), false);
 
@@ -66,12 +65,11 @@ test("recent prospect activity keeps Demos through Tomorrow's Confirms → Today
     today: "2026-12-23",
     nextDemoDay: "2026-12-24",
     hasOpenReschedule: false,
-    hasActivity: true,
     labels,
   });
-  assert.deepEqual(today.add, ["lab-today", "lab-demos"]);
+  assert.deepEqual(today.add, ["lab-today"]);
   assert.equal(today.remove.includes("lab-tomorrow"), true);
-  assert.equal(today.remove.includes("lab-demos"), false);
+  assert.equal(today.remove.includes("lab-demos"), true);
 });
 
 test("parent Demos is removed on SendBlue threads once all 3 category subtags are gone", () => {
@@ -132,8 +130,6 @@ test("day-only chats never enter Demos on refresh or overnight rollover", () => 
   };
   assert.deepEqual(coordinatorConversationLabelUpdate(base).add, ["next"]);
   assert.deepEqual(coordinatorConversationLabelUpdate({ ...base, today: base.demoDay }).add, ["today"]);
-  const legacy = coordinatorConversationLabelUpdate({ ...base, preserveExistingParent: true });
-  assert.ok(!legacy.add.includes("demos") && !legacy.remove.includes("demos"));
   assert.deepEqual(coordinatorConversationLabelUpdate({ ...base, hasOpenReschedule: true }).add, ["next", "requests", "demos"]);
-  assert.deepEqual(coordinatorConversationLabelUpdate({ ...base, demoDay: null, hasActivity: true }).add, ["demos"]);
+  assert.deepEqual(coordinatorConversationLabelUpdate({ ...base, demoDay: null }).add, []);
 });

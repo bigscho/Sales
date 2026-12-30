@@ -136,7 +136,7 @@ id, calendarEventId (unique), reason, dismissedAt
 | `MISSIVE_DEMO_EMAIL_CLEANUP` | Default off. Requires live email routing and Colin's approval to enable removal of stale managed labels |
 | `MISSIVE_CATCHUP_SINCE` | ISO lower bound for SendBlue history, required for direct messages. Normal polling covers up to 48h and 300 messages |
 | `MISSIVE_LABEL_MIA_DEMO_EMAIL_ID` | Shared Missive label applied when an email is routed to Mia |
-| `MISSIVE_LABEL_MIA_INBOX_ID` | Optional parent `Demos` shared label (`da31e1b5-5e36-417d-9e83-84c33fc1b29a` in Production). Apply for routed demo mail, relevant prospect replies and open requests. Today’s and tomorrow’s rosters can carry setter handoffs independently. Unset = no-op |
+| `MISSIVE_LABEL_MIA_INBOX_ID` | Optional parent `Demos` shared label (`da31e1b5-5e36-417d-9e83-84c33fc1b29a` in Production). Use only for today’s cancellation, decline and reschedule work (Eastern time). Keep confirmation calls and reference mail in separate views. Unset = no-op |
 | `MISSIVE_EMAIL_FILTER_AI_API_KEY` | Optional AI key for triage of ambiguous replies linked to a demo; falls back to `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` |
 
 ---
@@ -153,7 +153,7 @@ id, calendarEventId (unique), reason, dismissedAt
 | `POST /api/webhooks/missive-email-filter` | Four closer inboxes only. Exclude known clients, require a demo and assess the latest unquoted text or calendar change. Label only |
 | `GET /api/missive-sidebar/refresh` | Every 10 min, catch up SendBlue groups and direct messages, refresh demos, sync shared labels, retry early email and reconcile managed Demo Emails |
 
-Migration `20261230170000_missive_demo_routing` adds `DemoCoordinatorItem.verifiedDemoAt`, demo attribution and direct reply addresses on `MissiveConversation`, plus `MissiveDemoEmail` and `MissiveDemoRetry`. No new message bodies. See the [routing and approval guide](docs/demo-inbox/README.md). Never close, archive, delete or touch Gmail.
+Migration `20261230170000_missive_demo_routing` adds `DemoCoordinatorItem.verifiedDemoAt`, demo attribution and direct reply addresses on `MissiveConversation`, plus `MissiveDemoEmail` and `MissiveDemoRetry`. No new message bodies. The Calendly cancellation hook checks the original event day before adding work. The refresh expires work at the Eastern day boundary and keeps Next Demo Day calls separate. See the [routing and approval guide](docs/demo-inbox/README.md). Never close, archive, delete or touch Gmail.
 
 ### Sync Crons (scheduled polling)
 | Route | Schedule | Purpose |

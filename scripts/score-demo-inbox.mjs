@@ -33,3 +33,15 @@ for (const channel of ["email", "text"]) {
   }
 }
 console.table(report);
+
+// This narrower question can be answered from the stored calendar decisions.
+// The other rows would require the original messages to replay the new intent rules.
+const action = new Set(["cancel", "decline", "proposed-time"]);
+const reference = new Set(["updated-slot", "tentative", "reconfirmation", "routine"]);
+const calendar = cases.filter(r => r.channel === "email" && (action.has(r.topic) || reference.has(r.topic)))
+  .map(r => ({ ...r, expected: action.has(r.topic) ? "+" : "-", proposed: r.newReason === "calendar_cancel" ? "1" : "0" }));
+console.log("Calendar notices at arrival, unified inbox action criterion");
+console.table(["all", "review", "held"].flatMap(split => {
+  const rows = calendar.filter(r => split === "all" || r.split === split);
+  return ["baseline", "proposed"].map(version => ({ split, version, ...score(rows, version) }));
+}));

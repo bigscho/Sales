@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { activeDemo, chooseDemo, demoRelevance, HOUR, type ScheduledDemo } from "./routing";
 import { calendlySlot, decideEmailFilter, type EmailFilterLookups, type IncomingEmail } from "./email-filter";
 import { enrichEmailFromMissive } from "./email-filter-prod";
-import { emailRecord, removableEmailLabels, wantedEmails } from "./email-lifecycle";
+import { emailLabelsFor, emailRecord, removableEmailLabels, wantedEmails } from "./email-lifecycle";
 import { prepareHistory, textDemo, textReason, textRoute } from "./text-routing";
 
 const now = new Date("2026-12-30T15:00Z");
@@ -38,7 +38,7 @@ test("only a scheduling question establishes context for an email one-word answe
   assert.equal((await decide({})).action, "skip");
   assert.equal((await decide({ fromName: null }, {
     threadEvidence: async () => ({ previous: "Could we reschedule to 3pm?", recipients: [demo.email!] }),
-  })).kind, "reply");
+  })).kind, "request");
   assert.equal((await decide({}, { threadEvidence: async () => ({ promo: true }) })).reason, "promo_reply");
   assert.equal((await decide({ fromEmail: demo.email, subject: "Re: Grassfed 2027", body: "I need to change our appointment" })).kind, "request");
 });
@@ -86,7 +86,7 @@ test("the next live slot wins over an earlier cancellation, even if the earlier 
   assert.equal(activeDemo({ ...demo, demoDate: new Date(+now - 3 * HOUR) }, now), false);
 });
 
-test("current Eastern slot and newest notice win, while human requests survive expiry", () => {
+test("current Eastern slot and newest notice win, while requests survive the slot until midnight", () => {
   assert.equal(calendlySlot("Updated: Person - 11:00am Wed, 30 Dec 2026 - Demo")?.toISOString(), demo.demoDate.toISOString());
   assert.equal(calendlySlot("Updated: Person - 12:30pm Wed, 17 Jun 2026 - Demo")?.toISOString(), "2026-06-17T16:30:00.000Z");
   const notice = emailRecord(email, { action: "route_to_mia", kind: "update", reason: "change", demo, noticeTime: demo.demoDate }, now)!;
@@ -138,7 +138,7 @@ test("direct inbound and outbound history join by prospect AND receiving line, w
   assert.deepEqual(direct.get(id), { phone, line });
   assert.equal(textDemo([demo], id, null, [phone.slice(-10)], now), demo);
   assert.equal(textDemo([demo], id, null, ["2025550173"], now), null);
-  assert.equal(textReason(demo, history[1], now, "Reschedule to Tuesday?"), "reply");
+  assert.equal(textReason(demo, history[1], now, "Reschedule to Tuesday?"), "request");
   assert.equal(textReason(demo, history[1], now, "Want our New Year's special?"), null);
   assert.equal(textReason(demo, { ...history[1], content: "Can't make it today" }, now), "request");
 });
@@ -155,8 +155,8 @@ test("route by author, never discard a prospect's first message or an alternate 
   const m = { group_id: "group", from_number: demo.phone, content: "Please cancel" };
   assert.equal(textRoute(demo, m, now), "request");
   assert.equal(textRoute(demo, { ...m, from_number: "+12025550109" }, now), "request");
-  assert.equal(textRoute(demo, { ...m, from_number: "alt@example.org", content: "Sure" }, now, "Reschedule to Friday?"), "reply");
-  assert.equal(textRoute(demo, { ...m, group_id: "dm:test", content: "Yes" }, now, "Reschedule to Friday?"), "reply");
+  assert.equal(textRoute(demo, { ...m, from_number: "alt@example.org", content: "Sure" }, now, "Reschedule to Friday?"), "request");
+  assert.equal(textRoute(demo, { ...m, group_id: "dm:test", content: "Yes" }, now, "Reschedule to Friday?"), "request");
   assert.equal(textRoute(demo, { ...m, from_number: "+12025550109", content: "If you need to cancel, let us know" }, now), "context");
 });
 
@@ -172,5 +172,55 @@ test("configured setter Apple IDs are inbound team context on webhook and catch-
   } finally {
     if (old === undefined) delete process.env.SENDBLUE_INTERNAL_GROUPS;
     else process.env.SENDBLUE_INTERNAL_GROUPS = old;
+  }
+});
+
+test("Demos only includes today’s changes while reference mail stays under Demo Emails", async () => {
+  const env = { MISSIVE_LABEL_MIA_DEMO_EMAIL_ID: "email", MISSIVE_LABEL_MIA_INBOX_ID: "demos" };
+  for (const [subject, body, action] of [
+    ["Declined: Demo", "", true],
+    ["Canceled: Demo", "", true],
+    ["Proposed new time: Demo", "", true],
+    ["Tentatively Accepted: Demo", "", false],
+    ["Updated: Demo", "", false],
+    ["Re: Demo", "Perfect, see you tomorrow!", false],
+    ["Re: Demo", "Can you send the meeting link?", false],
+    ["Re: Demo", "I cannot attend", true],
+    ["Re: Demo", "Could we move it to Friday?", true],
+  ] as const) {
+    const decision = await decide({ fromEmail: demo.email, subject, body });
+    const row = emailRecord(email, decision, now);
+    assert.ok(row, subject + " " + body + " " + decision.reason);
+    assert.deepEqual(emailLabelsFor(row, now, env), action ? ["email", "demos"] : ["email"], subject + body);
+  }
+});
+
+test("a late cancellation expires at Eastern midnight regardless of demo time, retry or new pleasantry", () => {
+  const env = { MISSIVE_LABEL_MIA_DEMO_EMAIL_ID: "email", MISSIVE_LABEL_MIA_INBOX_ID: "demos" };
+  for (const midnight of ["2026-12-31T05:00:00Z", "2026-07-01T04:00:00Z"]) {
+    const next = new Date(midnight);
+    const sent = new Date(+next - 1000);
+    const future = { ...demo, demoDate: new Date(+next + 3 * 86400000) };
+    const row = emailRecord({ ...email, receivedAt: sent }, { action: "route_to_mia", kind: "cancel", reason: "decline", demo: future }, sent)!;
+    assert.deepEqual(emailLabelsFor(row, sent, env), ["email", "demos"]);
+    assert.deepEqual(emailLabelsFor(row, next, env), []);
+    assert.equal(wantedEmails([row], [future], sent).size, 1);
+    assert.equal(wantedEmails([row], [future], next).size, 0);
+    const reply = { ...email, messageId: "later", receivedAt: next };
+    assert.equal(emailRecord(reply, { action: "route_to_mia", kind: "reply", reason: "reply", demo: future }, next, row), null);
+  }
+});
+
+test("confirming the original slot stays separate from choosing a new one", () => {
+  for (const channel of ["email", "group", "direct"] as const) {
+    const input = { demo, now, channel, text: "Sure" };
+    assert.equal(demoRelevance({ ...input, previous: "Can we reschedule to Friday?" }), "request");
+    assert.notEqual(demoRelevance({ ...input, previous: "Still on for our demo tomorrow?" }), "request");
+    for (const text of ["Perfect, see you tomorrow!", "Already rescheduled", "No need to cancel", "I don't need to reschedule", "Running late", "Can you send the link?"]) {
+      assert.notEqual(demoRelevance({ ...input, text }), "request", text);
+    }
+    for (const text of ["I can’t attend", "Can we do Thursday instead?", "I have a conflict", "Please cancel", "Could we move our call to Friday?"]) {
+      assert.equal(demoRelevance({ ...input, text }), "request", text);
+    }
   }
 });

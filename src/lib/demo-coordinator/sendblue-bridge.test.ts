@@ -7,6 +7,7 @@ import {
   type SendbluePayloadLike,
 } from "./sendblue-bridge";
 import { contentHash } from "./text";
+import { detectRescheduleIntent } from "./intent";
 import { textRoute } from "./text-routing";
 
 const NOW = new Date("2026-12-21T15:00:00.000Z");
@@ -48,7 +49,7 @@ function harness(over: Partial<Pick<Harness, "enabled" | "conversationId">> = {}
   h.deps = {
     enabled: () => h.enabled,
     now: () => NOW,
-    route: async (_id, message) => message.is_outbound ? "context" : "reply",
+    route: async (_id, message) => message.is_outbound ? "context" : detectRescheduleIntent(String(message.content)) ? "request" : "reply",
     isDemoLinked: async () => h.demoLinked,
     db: {
       async findOutboundByHandle(handle) {
@@ -373,13 +374,23 @@ test("inbound text from a Grassfed team number is not labeled with the prospect 
   assert.equal(prospect.posts[0].fromName, "Daysi Quiles");
 });
 
-test("new SendBlue threads carry parent Demos alongside a day category label", async () => {
+test("only a current change request promotes a SendBlue chat, even on first contact", async () => {
   const prev = process.env.MISSIVE_LABEL_MIA_INBOX_ID;
   process.env.MISSIVE_LABEL_MIA_INBOX_ID = "lab-demos";
   try {
     const h = harness();
-    await processSendblueForMissive(inbound(), { internal: false }, h.deps);
+    await processSendblueForMissive(inbound({ content: "Please cancel" }), { internal: false }, h.deps);
     assert.deepEqual(h.posts[0].addSharedLabels, ["lab-today", "lab-demos"]);
+    for (const message of [
+      { content: "Perfect, see you tomorrow!" },
+      { content: "Please reschedule", date_sent: "2026-12-21T04:59:59Z" },
+      { content: "Please cancel", date_sent: "bad date" },
+    ]) {
+      const fresh = harness();
+      await processSendblueForMissive(inbound(message), { internal: false }, fresh.deps);
+      assert.deepEqual(fresh.posts[0].addSharedLabels, ["lab-today"]);
+      assert.deepEqual(fresh.intents, []);
+    }
   } finally {
     if (prev === undefined) delete process.env.MISSIVE_LABEL_MIA_INBOX_ID;
     else process.env.MISSIVE_LABEL_MIA_INBOX_ID = prev;

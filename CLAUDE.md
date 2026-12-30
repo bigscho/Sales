@@ -162,7 +162,7 @@ Show-rate rep work surface at `/confirmations` (role: `show_rate_rep` + admin). 
 - ANTHROPIC_API_KEY (UNUSED since the AI recap was cut 2026-09-29 — set in prod, harmless, safe to delete). The Missive email filter may reuse it for optional triage of ambiguous replies linked to a demo.
 - MISSIVE_BRIDGE_ENABLED + MISSIVE_API_TOKEN + MISSIVE_CUSTOM_CHANNEL_ID + MISSIVE_WEBHOOK_SECRET + MISSIVE_ORGANIZATION_ID + MISSIVE_SIDEBAR_TOKEN
 - MISSIVE_LABEL_TODAYS_DEMOS_ID + MISSIVE_LABEL_TOMORROWS_CONFIRMS_ID + MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID
-- MISSIVE_LABEL_MIA_INBOX_ID (optional parent `Demos` shared label nested above the 4 category subtags; production id `da31e1b5-5e36-417d-9e83-84c33fc1b29a`. Apply for routed demo mail, relevant prospect replies and open requests. Today’s and tomorrow’s rosters can carry setter handoffs independently. Unset = no-op)
+- MISSIVE_LABEL_MIA_INBOX_ID (optional parent `Demos` shared label nested above the 4 category subtags; production id `da31e1b5-5e36-417d-9e83-84c33fc1b29a`. Use only for today’s cancellation, decline and reschedule work (Eastern time). Keep confirmation calls and reference mail in separate views. Unset = no-op)
 - MISSIVE_EMAIL_FILTER_ENABLED ("true" enables managed email routing, retries and label additions. Otherwise decisions only)
 - MISSIVE_DEMO_EMAIL_CLEANUP (default off. Only enable with Colin's approval. With live email routing, allows cron to remove expired or superseded managed email labels. Never archive, close, delete or change Gmail)
 - MISSIVE_CATCHUP_SINCE (required for authenticated SendBlue history, including direct and Calendly-line replies. Keep MISSIVE_CATCHUP_BACKFILL off for normal polling)
@@ -248,7 +248,7 @@ Automated 3-touch nurture when a closer books a **second call** via a Calendly e
 
 ## Known Bugs to Fix
 
-- **Demo inbox coverage** — early invite replies can precede booking sync. Retry for one hour. Check that the team directory covers setter phones and Apple IDs. Verify direct and Calendly-line coverage against authorized SendBlue history before rollout. See [sample and limitations](docs/demo-inbox/README.md).
+- **Demo inbox coverage** — early invite replies can precede booking sync. Retry for one hour. Two decline copies missed the identity check in the calendar replay. The separate cancellation routed. Check that the team directory covers setter phones and Apple IDs. Verify direct and Calendly-line coverage against authorized SendBlue history before rollout. See [sample and limitations](docs/demo-inbox/README.md).
 1. **Andrea Reeves-Witherspoon invisible** — marked no_show, GCal invite dragged to next Thursday, sync returns 0 updated. She's not visible in UI on any date. Needs DB investigation via `/api/debug?name=andrea`. Likely causes: (a) calendarEventId format mismatch preventing lookup, (b) booking in DismissedEvent table, (c) weekId pointing to nonexistent/wrong week. Four code fixes already applied in gcal/route.ts but her specific record needs manual investigation.
 2. **Calendly webhook event type filter** — if event type names change in Calendly, the filter in `/api/webhooks/calendly/route.ts` needs updating. Canary: if `calendly_non_demo_skipped` audit entries pile up, the filter is wrong. Current keywords: `farm | just | demo | e-mailers | setup`.
 
@@ -309,7 +309,7 @@ Automated 3-touch nurture when a closer books a **second call** via a Calendly e
 
 ## Remaining Pillars (in order)
 
-- **Pending Colin's approval** — demo-level routing, stored conversation decisions, direct replies and email reconciliation. Apply the additive 20261230170000 migration before approved rollout. Review legacy roster chats and the [label inventory](docs/demo-inbox/README.md) separately. No automatic historical cleanup.
+- **Pending Colin's approval** — demo-level routing, stored conversation decisions, direct replies and email reconciliation. Apply the additive 20261230170000 migration before approved rollout. Verify the midnight ET rollover and next-demo-day call list. Review legacy roster chats and the [label inventory](docs/demo-inbox/README.md) separately. No automatic historical cleanup.
 1. **Metrics Phase 1: Sales Efficiency** — NO schema changes needed. Build `GET /api/ceo/sales-efficiency` + `/ceo/metrics` page. Revenue per setter, cost per show/close, setter/closer ROI, outbound ROI, deal cycle time. Add trailing 30/60/90 day time dimensions. See `METRICS-PLAN.md` for full spec.
 2. **Metrics Phase 3: Customer Model** — New `Customer` Prisma model. Backfill from existing Deal/Payment data. Enables LTV, LTV:CAC ratio, per-client P&L, cohort analysis, payback period. See `METRICS-PLAN.md`.
 3. **Metrics Phase 4: MRR/Churn** — Add `reason` field to MrrEvent, support expansion/contraction events. Enables NRR, churn reasons, avg customer lifespan.

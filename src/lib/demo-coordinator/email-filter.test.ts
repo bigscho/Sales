@@ -875,7 +875,7 @@ test("prospect-sent Accepted RSVPs are suppressed and declines and human replies
     booked
   );
   assert.equal(human.action, "route_to_mia");
-  assert.equal(human.reason, "demo_reply");
+  assert.equal(human.reason, "demo_request");
 });
 
 test("SDR subjects skip even when the sender is a booked prospect", async () => {

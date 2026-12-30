@@ -1,6 +1,6 @@
 // Missive shared-label helpers for Mia's unified Demos inbox.
-// Day labels are rosters. Demos contains useful prospect activity, open
-// requests and routed email. These helpers never close or archive threads.
+// Day labels are rosters. Only today’s changes need the parent Demos label.
+// These helpers never close or archive threads.
 
 export type LabelEnv = { [key: string]: string | undefined };
 
@@ -57,14 +57,11 @@ export interface CoordinatorLabelSyncInput {
   today: string;
   nextDemoDay: string;
   hasOpenReschedule: boolean;
-  hasActivity?: boolean;
-  preserveExistingParent?: boolean;
   labels: CoordinatorLabelIds;
 }
 
 /**
  * Day rollover changes roster membership independently of Mia's inbox.
- * Avoid changing an unknown legacy thread's parent while it is on a roster.
  * Demo Emails is never added or removed here.
  */
 export function coordinatorConversationLabelUpdate(
@@ -87,11 +84,7 @@ export function coordinatorConversationLabelUpdate(
     (input.hasOpenReschedule ? add : remove).push(labels.sameDay);
   }
 
-  const keepParent = input.hasOpenReschedule || input.hasActivity;
-  if (labels.miaInbox) {
-    if (keepParent) add.push(labels.miaInbox);
-    else if (!input.preserveExistingParent || (!isToday && !isNextDemoDay)) remove.push(labels.miaInbox);
-  }
+  if (labels.miaInbox) (input.hasOpenReschedule ? add : remove).push(labels.miaInbox);
 
   return { add: uniqueLabelIds(add), remove: uniqueLabelIds(remove) };
 }

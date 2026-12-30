@@ -3,6 +3,7 @@
 // try/catch + timeout so a Missive or migration failure can never change the
 // webhook's response. Dependency-injected so every guard is offline-testable.
 
+import { isCurrentCoordinatorDay } from "./et-days";
 import { detectRescheduleIntent } from "./intent";
 import { isPromoText } from "./promo-filter";
 import {
@@ -173,8 +174,12 @@ export async function processSendblueForMissive(
     }
   }
 
-  const route = await deps.route(groupId, body);
-  if (!route) return { action: "not_demo_skipped" };
+  const decision = await deps.route(groupId, body);
+  if (!decision) return { action: "not_demo_skipped" };
+  const now = deps.now();
+  const sent = body.date_sent ? new Date(body.date_sent) : now;
+  // History may fill a day roster, but only today's requests can create work.
+  const route = isOutbound || isReaction || !isCurrentCoordinatorDay(sent, now) ? "context" : decision;
 
   // Atomic per-message dedupe (webhook retries, double deliveries).
   const fromNumber = body.from_number ?? body.number;
@@ -206,11 +211,11 @@ export async function processSendblueForMissive(
   const conversationSubject =
     meta.subject || formatSendblueThreadTitle(meta.fromName);
 
-  // Day labels are rosters. Only a useful incoming message promotes the
+  // Day labels are rosters. Only a change request promotes the
   // thread into Demos, even if the setter already created the conversation.
   const labels = uniqueLabelIds([
     ...(conversation.missiveConversationId ? [] : meta.labelIds),
-    route !== "context" ? miaInboxLabelId() : undefined,
+    route === "request" ? miaInboxLabelId() : undefined,
   ]);
   let posted: PostMessageResult;
   try {
@@ -221,8 +226,8 @@ export async function processSendblueForMissive(
       bodyHtml: textToMissiveHtml(content, mediaUrl),
       externalId: handle,
       outbound: isOutbound,
-      deliveredAt: body.date_sent
-        ? Math.floor(new Date(body.date_sent).getTime() / 1000)
+      deliveredAt: body.date_sent && Number.isFinite(+sent)
+        ? Math.floor(+sent / 1000)
         : undefined,
       conversationId: conversation.missiveConversationId,
       conversationSubject,
@@ -247,11 +252,9 @@ export async function processSendblueForMissive(
 
   // Inbound reschedule intent — real text messages only, never reactions.
   let intent: "cancel" | "reschedule" | null = null;
-  if (route !== "context" && !isOutbound && !isReaction) {
-    intent = detectRescheduleIntent(content);
-    if (intent) {
-      await deps.onRescheduleIntent(intent, groupId, conversationId);
-    }
+  if (route === "request") {
+    intent = detectRescheduleIntent(content) ?? "reschedule";
+    await deps.onRescheduleIntent(intent, groupId, conversationId);
   }
 
   return { action: "forwarded", intent };
