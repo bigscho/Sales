@@ -19,6 +19,7 @@ const late = row("d", "2026-12-21T21:00:00.000Z"); // 4:00 ET
 test("storage key is tab + ET date", () => {
   assert.equal(orderStorageKey("confirms", "2026-12-21"), "mdc_order:confirms:2026-12-21");
   assert.equal(orderStorageKey("today", "2026-12-21"), "mdc_order:today:2026-12-21");
+  assert.equal(orderStorageKey("solomon", "2026-12-21"), "mdc_order:solomon:2026-12-21");
 });
 
 test("reorderKeys moves a row up or down", () => {

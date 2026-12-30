@@ -2,7 +2,7 @@
 // so polls can refresh card data without snapping Mia's arrangement back to
 // time order. Persistence is localStorage keyed by tab + ET date.
 
-export type SidebarOrderTab = "confirms" | "today" | "reschedules";
+export type SidebarOrderTab = "confirms" | "today" | "reschedules" | "solomon";
 
 export interface OrderableRow {
   sourceKey: string;

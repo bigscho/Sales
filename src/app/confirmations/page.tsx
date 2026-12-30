@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { beginSend, finishSend, type SendRunPhase } from "@/lib/confirmations/send-run";
 import { isCleanSingleAddress } from "@/lib/confirmations/copy";
 import { SHARED_CALENDAR_LABEL, UNASSIGNED_CLOSER_LABEL } from "@/lib/unassigned-closer";
+import { isSolomonOwnedDemo } from "@/lib/demo-coordinator/solomon-experiment";
 
 // Confirmations — the show-rate rep's daily work surface.
 // T-1 tab: tomorrow's brand-new demos. The 2 PM ET cron sends every
@@ -428,6 +429,11 @@ function Row({
         )}
         {row.setterName && (
           <div className="text-[11px] text-[var(--muted-foreground)]">booked by {row.setterName}</div>
+        )}
+        {isSolomonOwnedDemo({ setterName: row.setterName }) && (
+          <div className="text-[11px] font-semibold text-amber-800 bg-amber-500/10 border border-amber-500/30 rounded px-1.5 py-0.5 inline-block">
+            Solomon confirms · do not call
+          </div>
         )}
         {/* Talking point for the rep — accepted invites show ~2x. Display only;
             never changes the text copy or send gating. null = no invite tracked

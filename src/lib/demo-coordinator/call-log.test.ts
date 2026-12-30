@@ -107,6 +107,20 @@ test("normalizeCallLog drops junk and renumbers", () => {
   assert.deepEqual(normalizeCallLog(null), []);
 });
 
+test("logCall can stamp who made the call without dropping it on normalize", () => {
+  const r = applyCallAction([], {
+    type: "logCall",
+    outcome: "confirmed",
+    at: "2026-12-21T14:00:00Z",
+    by: "solomon",
+  });
+  assert.equal(r.ok, true);
+  if (!r.ok) return;
+  assert.equal(r.log[0].by, "solomon");
+  const roundTrip = normalizeCallLog(r.log);
+  assert.equal(roundTrip[0].by, "solomon");
+});
+
 test("outcome → confirmStatus mapping", () => {
   assert.equal(outcomeToConfirmStatus("confirmed"), "confirmed");
   assert.equal(outcomeToConfirmStatus("reschedule"), "reschedule_requested");
