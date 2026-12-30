@@ -2066,26 +2066,6 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
             <CopySolomonLink api={api} />
           </div>
           <div style={{ marginBottom: 6 }}>
-            <b>Today · {today ? dayHeading(today.day) : "…"}</b>{" "}
-            <span style={S.muted}>{solomonToday.length} demo{solomonToday.length === 1 ? "" : "s"}</span>
-          </div>
-          {solomonToday.map((c) => (
-            <DemoCard
-              key={`today-${c.sourceKey}`}
-              card={c}
-              mode="today"
-              now={now}
-              onAction={patchItem}
-              onNoShow={noShowToReschedule}
-              onOpenChat={openChat}
-              resetKey={conversationKey}
-              loggedBy="solomon"
-            />
-          ))}
-          {solomonToday.length === 0 && (
-            <div style={{ ...S.muted, padding: 8 }}>No Solomon demos today.</div>
-          )}
-          <div style={{ margin: "10px 0 6px" }}>
             <b>
               {confirms?.mode === "next" ? "Next Demo Day · " : ""}
               {confirms ? dayHeading(confirms.day) : "…"}
@@ -2108,6 +2088,26 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
           ))}
           {solomonConfirms.length === 0 && (
             <div style={{ ...S.muted, padding: 8 }}>No Solomon confirms on this demo day.</div>
+          )}
+          <div style={{ margin: "10px 0 6px" }}>
+            <b>Today · {today ? dayHeading(today.day) : "…"}</b>{" "}
+            <span style={S.muted}>{solomonToday.length} demo{solomonToday.length === 1 ? "" : "s"}</span>
+          </div>
+          {solomonToday.map((c) => (
+            <DemoCard
+              key={`today-${c.sourceKey}`}
+              card={c}
+              mode="today"
+              now={now}
+              onAction={patchItem}
+              onNoShow={noShowToReschedule}
+              onOpenChat={openChat}
+              resetKey={conversationKey}
+              loggedBy="solomon"
+            />
+          ))}
+          {solomonToday.length === 0 && (
+            <div style={{ ...S.muted, padding: 8 }}>No Solomon demos today.</div>
           )}
         </>
       )}

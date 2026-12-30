@@ -16,7 +16,7 @@ import {
   setConversationLabelsBatch,
   type LabelUpdate,
 } from "@/lib/missive";
-import { etDateString, isCurrentCoordinatorDay, resolveNextDemoDay } from "./et-days";
+import { etDateString, isCurrentCoordinatorDay, resolveNextDemoDay, shiftYmd } from "./et-days";
 import { listLiveDemos, demoDaysAhead } from "./live-sync";
 import { upsertConfirmItems } from "./coordinator-items";
 import { coordinatorConversationLabelUpdate } from "./missive-labels";
@@ -171,11 +171,14 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
   const days = await demoDaysAhead(now);
   const next = resolveNextDemoDay(now, (ymd) => days.has(ymd));
   const nextDemoDay = next.targetYmd;
+  // Tomorrow is always a confirms day for Solomon, even when Mia's next demo
+  // day skips it because every pending demo that day is his.
+  const tomorrow = shiftYmd(today, 1);
 
   // Live demos for both working days; upsert confirm items.
   const errors: string[] = [];
   let confirmsUpserted = 0;
-  for (const ymd of new Set([today, nextDemoDay])) {
+  for (const ymd of new Set([today, nextDemoDay, tomorrow])) {
     const live = await listLiveDemos(ymd);
     if (live.liveSyncError) errors.push(`${ymd}:${live.liveSyncError}`);
     const forDay = live.items.filter((i) => i.demoDateEt === ymd);
