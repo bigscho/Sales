@@ -1,6 +1,7 @@
-// Server-side ownership check for the private Solomon link. A coordinator
-// item is his only when the experiment is on and the booking setter (or, for
-// a live row with no booking yet, the current Solomon confirms list) says so.
+// Server-side ownership check for the private Solomon link. Booking setter
+// wins when it already names Solomon. Otherwise the live confirms list is
+// the source of truth, so a calendar row attributed only by "Booked by"
+// text can still be updated from his page.
 
 import { prisma } from "@/lib/db";
 import { getDemosPayload, resolveDayParam } from "./sidebar-data";
@@ -17,10 +18,14 @@ export async function coordinatorItemIsSolomonOwned(item: {
       where: { id: item.bookingId },
       select: { setterId: true, setter: { select: { id: true, name: true } } },
     });
-    return isSolomonOwnedDemo({
-      setterId: booking?.setterId ?? booking?.setter?.id ?? null,
-      setterName: booking?.setter?.name ?? null,
-    });
+    if (
+      isSolomonOwnedDemo({
+        setterId: booking?.setterId ?? booking?.setter?.id ?? null,
+        setterName: booking?.setter?.name ?? null,
+      })
+    ) {
+      return true;
+    }
   }
   const now = new Date();
   const today = await resolveDayParam("today", now);

@@ -891,6 +891,14 @@ function DemoCard({
                 Mark Confirmed
               </button>
             )}
+            {card.itemId && confirmed && (
+              <button
+                style={S.btn}
+                onClick={() => void act(card.itemId!, { confirmStatus: "pending", confirmSource: "sidebar" })}
+              >
+                Undo confirmed
+              </button>
+            )}
             {mode === "today" && onNoShow && !confirmed && (
               <button style={{ ...S.btn, ...S.amber }} onClick={() => void onNoShow(card)}>
                 No-Show → Reschedule
@@ -2055,6 +2063,7 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
                 ? "Your demos for today and the next demo day. Log calls and mark confirmed here."
                 : "Mia: do not call these. Solomon is confirming his own demos during this experiment."}
             </div>
+            <CopySolomonLink api={api} />
           </div>
           <div style={{ marginBottom: 6 }}>
             <b>Today · {today ? dayHeading(today.day) : "…"}</b>{" "}
@@ -2275,6 +2284,52 @@ function Coordinator({ api, onExpired }: { api: Api; onExpired: () => void }) {
           Refresh
         </button>
       </div>
+    </div>
+  );
+}
+
+function CopySolomonLink({ api }: { api: Api }) {
+  const [msg, setMsg] = useState<string | null>(null);
+  const [fallback, setFallback] = useState<string | null>(null);
+
+  const copy = async () => {
+    setMsg(null);
+    setFallback(null);
+    try {
+      const data = await api<{ url: string }>("/api/missive-sidebar/solomon-link");
+      const url = data.url;
+      try {
+        missiveCopy(url);
+        setMsg("Copied Solomon's link.");
+      } catch {
+        setFallback(url);
+      }
+      try {
+        await navigator.clipboard?.writeText(url);
+      } catch {
+        setFallback(url);
+      }
+      if (!navigator.clipboard) setFallback(url);
+    } catch {
+      setMsg("Could not get Solomon's link.");
+    }
+  };
+
+  return (
+    <div style={{ marginTop: 6 }}>
+      <button style={S.btn} onClick={() => void copy()}>
+        Copy Solomon&apos;s link
+      </button>
+      {msg && <div style={{ ...S.muted, marginTop: 4 }}>{msg}</div>}
+      {fallback && (
+        <input
+          readOnly
+          value={fallback}
+          onFocus={(e) => e.currentTarget.select()}
+          style={{ ...S.input, marginTop: 4 }}
+          aria-label="Solomon's private confirms link"
+        />
+      )}
     </div>
   );
 }

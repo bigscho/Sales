@@ -1,5 +1,5 @@
-// GET /api/solomon-confirms/link — admin-only. Returns the private Solomon
-// URL with the secret in the fragment. Never logs the token.
+// GET /api/solomon-confirms/link — admin session only (Settings button).
+// A Solomon-link JWT is not an admin session and cannot fetch this.
 
 import { NextRequest } from "next/server";
 import { getSession } from "@/lib/auth";

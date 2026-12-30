@@ -264,6 +264,15 @@ function DemoRow({
                 Mark Confirmed
               </button>
             )}
+            {card.itemId && confirmed && (
+              <button
+                type="button"
+                style={actionBtn}
+                onClick={() => void onPatch(card.itemId!, { confirmStatus: "pending", confirmSource: "sidebar" })}
+              >
+                Undo confirmed
+              </button>
+            )}
           </div>
           {card.itemId && card.callAttempts < 3 && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
