@@ -920,4 +920,7 @@ model MissiveDemoRetry {
   messageId      String @id
   conversationId String
   receivedAt     DateTime
+  lastAttemptAt  DateTime?
+
+  @@index([lastAttemptAt, receivedAt])
 }

@@ -3,7 +3,7 @@
 // separate Intercom/onboarding tables, so client-ops language is a second net.
 
 import { prisma } from "@/lib/db";
-import { htmlToPlainText } from "./text";
+import { isCurrentCoordinatorDay } from "./et-days";
 import { scheduledDemos } from "./routing-prod";
 import { HOUR, type ScheduledDemo } from "./routing";
 import { hasPromoAddress, ownReplyText } from "./promo-filter";
@@ -15,8 +15,10 @@ import {
   emailFilterAiKey,
   emailFilterUsesAnthropic,
   isCloserInbox,
+  parseMailBody,
   parseAiTriageResponse,
   personNameLookupForms,
+  type AiTriageVerdict,
   type ClientRecord,
   type EmailFilterLookups,
   type IncomingEmail,
@@ -26,10 +28,25 @@ import {
   getMissiveMessage,
   type MissiveAddressField,
   type MissiveMessageDetail,
+  type MissiveMessageSummary,
 } from "@/lib/missive";
 
 const CLIENT_DEAL_STATUSES = ["closed_won", "held"];
 const CLIENT_PAYMENT_STATUSES = ["succeeded", "partially_refunded"];
+
+// Older outbound recipients still help link an alternate address. Only a
+// question immediately preceding this reply on the same ET day can reopen work.
+export function priorEmailContext(messages: MissiveMessageSummary[], email: IncomingEmail, at: Date) {
+  const prior = messages.filter(m => m.id !== email.messageId && m.type === "email" &&
+    m.delivered_at && m.delivered_at * 1000 < +at).sort((a, b) => b.delivered_at! - a.delivered_at!);
+  const last = prior.find(m => isCloserInbox(m.sender) && +at - m.delivered_at! * 1000 < 7 * 24 * HOUR);
+  const sameDay = last && last === prior[0] && isCurrentCoordinatorDay(new Date(last.delivered_at! * 1000), at);
+  return {
+    promo: prior.some(m => hasPromoAddress(m.recipients || [])),
+    previous: sameDay ? ownReplyText(last.preview || "") : undefined,
+    recipients: last?.recipients?.map(v => v.toLowerCase()),
+  };
+}
 
 export function prodEmailFilterLookups(beforeMigration = false): EmailFilterLookups {
   return {
@@ -75,7 +92,7 @@ export function prodEmailFilterLookups(beforeMigration = false): EmailFilterLook
         equals: form,
         mode: "insensitive" as const,
       }));
-      const [deal, mrr] = await Promise.all([
+      const [deal, mrr, payment] = await Promise.all([
         prisma.deal.findFirst({
           where: {
             OR: nameWhere.map((prospectName) => ({ prospectName })),
@@ -86,6 +103,13 @@ export function prodEmailFilterLookups(beforeMigration = false): EmailFilterLook
         prisma.mrrEvent.findFirst({
           where: { OR: nameWhere.map((clientName) => ({ clientName })) },
           select: { clientName: true },
+        }),
+        prisma.payment.findFirst({
+          where: {
+            OR: nameWhere.map((customerName) => ({ customerName })),
+            status: { in: CLIENT_PAYMENT_STATUSES },
+          },
+          select: { customerName: true, customerEmail: true },
         }),
       ]);
       if (deal) {
@@ -98,7 +122,19 @@ export function prodEmailFilterLookups(beforeMigration = false): EmailFilterLook
       if (mrr) {
         return { email: null, name: mrr.clientName, reason: "existing_client_mrr" };
       }
+      if (payment) {
+        return { email: payment.customerEmail, name: payment.customerName, reason: "existing_client_payment" };
+      }
       return null;
+    },
+    // A reschedule freezes the original row. A delayed cancellation for
+    // that UUID must not be reassigned to its successor by invitee email.
+    async hasBookingForCalendlyEvent(uuid) {
+      const row = await prisma.booking.findUnique({
+        where: { calendarEventId: "calendly_" + uuid },
+        select: { id: true },
+      });
+      return !!row; // Called only when the eligible snapshot lacks this event.
     },
     findBookedProspects: (now) => scheduledDemos(now, beforeMigration),
     async threadEvidence(email) {
@@ -108,13 +144,8 @@ export function prodEmailFilterLookups(beforeMigration = false): EmailFilterLook
         getConversationMessages(conversationId),
         beforeMigration ? null : prisma.missiveDemoEmail.findUnique({ where: { conversationId } }),
       ]);
-      const prior = messages.filter(m => m.id !== email.messageId && m.type === "email" &&
-        m.delivered_at && m.delivered_at * 1000 <= +at).sort((a, b) => b.delivered_at! - a.delivered_at!);
-      const last = prior.find(m => isCloserInbox(m.sender) && +at - m.delivered_at! * 1000 < 7 * 24 * HOUR);
       return {
-        promo: prior.some(m => hasPromoAddress(m.recipients || [])),
-        previous: ownReplyText(last?.preview || ""),
-        recipients: last?.recipients?.map(v => v.toLowerCase()),
+        ...priorEmailContext(messages, email, at),
         demoKey: stored && stored.receivedAt <= at && stored.kind !== "rejected" ? stored.demoKey : undefined,
       };
     },
@@ -143,9 +174,7 @@ function mergeFetchedMessage(
   if (msg.headers) {
     for (const [k, v] of Object.entries(msg.headers)) headers[k] = v;
   }
-  const fetchedBody = msg.body ? htmlToPlainText(msg.body
-    .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
-    .split(/<blockquote\b|<(?:div|section)\b[^>]*(?:gmail_quote|divRplyFwdMsg|yahoo_quoted)/i)[0]) : "";
+  const fetched = msg.body ? parseMailBody(msg.body) : null;
   const references = [
     ...(email.references || []),
     ...(Array.isArray(msg.references) ? msg.references : []),
@@ -158,7 +187,7 @@ function mergeFetchedMessage(
   const fetchedPreview = msg.preview || "";
   return {
     ...email,
-    calendlyEventId: msg.body?.match(/https:\/\/calendly\.com\/app\/scheduled_events\?[^"\s]*?\buuid=([a-f\d-]{36})\b/i)?.[1],
+    calendlyEventId: fetched ? fetched.calendlyEventId : email.calendlyEventId,
     receivedAt: email.receivedAt ?? (msg.delivered_at ? new Date(msg.delivered_at * 1000) : undefined),
     messageId: email.messageId || (typeof msg.id === "string" ? msg.id : null),
     // Webhook from_field wins. Fetch fills a missing sender (authors are never
@@ -182,8 +211,10 @@ function mergeFetchedMessage(
     subject: preferFetched
       ? fetchedSubject || email.subject
       : email.subject || fetchedSubject,
-    body: fetchedBody || email.body,
-    preview: preferFetched
+    body: fetched?.body ?? email.body,
+    // A quote-only HTML message has no current words. Missive's preview
+    // can contain the old invitation even when the stripped body is empty.
+    preview: fetched?.body === "" ? "" : preferFetched
       ? fetchedPreview || email.preview
       : email.preview || fetchedPreview,
     headers,
@@ -237,7 +268,7 @@ export async function classifyUnknownEmail(
   email: IncomingEmail,
   env: NodeJS.ProcessEnv = process.env,
   demo?: ScheduledDemo, previous?: string
-): Promise<boolean | null> {
+): Promise<AiTriageVerdict> {
   const key = emailFilterAiKey(env);
   if (!key) return null;
   const prompt = buildAiTriagePrompt(email, demo, previous);

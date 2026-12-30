@@ -103,7 +103,7 @@ export async function sendGroupMessage(opts: SendGroupOptions): Promise<SendResu
 }
 
 /**
- * Send a 1:1 message (ops alerts / diagnostics). Not the prospect path.
+ * Send a 1:1 message. Authenticated Missive replies retain the receiving line.
  */
 export async function sendMessage(opts: {
   fromNumber?: string;
@@ -155,6 +155,13 @@ export async function evaluateService(
 }
 
 export interface SendblueMessage {
+  message_type?: string | null;
+  sendblue_number?: string | null;
+  message_handle?: string | null;
+  status?: string | null;
+  opted_out?: boolean;
+  media_url?: string | null;
+  is_reaction?: boolean;
   group_id?: string | null;
   /** E.164, or the Apple ID email when this iMessage was sent from an email handle. */
   from_number?: string | null;
@@ -177,17 +184,19 @@ export interface SendblueMessage {
  * groups WITHOUT a dashboard webhook: poll before building each worklist and
  * map group_id -> participant phones.
  */
-export async function listMessages(max = 500): Promise<SendblueMessage[]> {
+export async function listMessages(max = 500, groupId?: string): Promise<SendblueMessage[]> {
+  const group = groupId ? "&group_id=" + encodeURIComponent(groupId) : "";
   const all: SendblueMessage[] = [];
   for (let offset = 0; offset < max; offset += 100) {
     const res = await fetch(
-      `${BASE}/api/v2/messages?limit=100&offset=${offset}&order_direction=desc`,
+      `${BASE}/api/v2/messages?limit=100&offset=${offset}&order_direction=desc${group}`,
       { headers: authHeaders(), cache: "no-store" }
     );
     if (!res.ok) break;
     const data = await res.json().catch(() => null);
     const msgs = Array.isArray(data) ? data : data?.messages || data?.data || [];
-    all.push(...(msgs as SendblueMessage[]));
+    if (!Array.isArray(msgs)) break;
+    all.push(...msgs);
     if (msgs.length < 100) break; // reached the end of history
   }
   return all;

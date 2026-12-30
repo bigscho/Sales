@@ -21,6 +21,25 @@ The unit of work is the scheduled demo. A matching person can still send a job i
 - SendBlue groups use the webhook and catch-up. For one-to-one messages, including the automated Calendly line, trust authenticated SendBlue history for both numbers. Pair each prospect with the receiving line using the [SendBlue message fields](https://docs.sendblue.com/getting-started/webhooks/). Require explicit direction and two distinct +1 numbers. Signed Missive replies use that same pair, with the existing send gate, deduplication and opt-out checks. Direct conversations stay out of the group directory used for campaign sends.
 - Direct routing requires the bridge and a valid `MISSIVE_CATCHUP_SINCE`. Normal polling looks back up to 48 hours or 300 messages, with a two-minute settling interval. Expect about 2–12 minutes under normal load. High volume, missing numbers, a different provider account or context outside this window can cost coverage. The same four subtags remain. Solomon's confirms split, promo sending and the CRO checker are unchanged.
 
+## Review findings and fixes
+
+- An old Calendly cancellation could hit the next booking for the same contact. The webhook now requires the event ID or a unique mirror at the same time. A late booking sync moves notes, call attempts, active requests and message links together.
+- An RSVP can be buried in an update. Check the current response and guest, ignoring quoted mail, controls and other attendees. A new human subject can contain the whole request. A short answer can inherit the immediately preceding team question from the same Eastern day.
+- Missive can accept a label change before a timeout. Recheck the actual labels when an acknowledgement is uncertain. Keep ambiguous merges pending for review. Rebooking resolves work, and a later, timestamped request can reopen it.
+- A SendBlue opener can come from a setter’s personal number. Preserve the roster and promote conversations when the prospect asks for a change. Direct replies require a signed webhook, evidence of a forwarded message and one unambiguous destination.
+
+## Repeatable verification
+
+Run `npm test` for the project suite. After generating the Prisma client, run the integration check with a local PostgreSQL database named `sales_test` and a user allowed to create schemas.
+
+```sh
+DATABASE_URL=postgresql://USER@127.0.0.1:5432/sales_test npm run test:demo-inbox
+```
+
+The runner accepts only the loopback address above, with no URL query or fragment. It creates a random private schema, runs synthetic messages against the real routing, webhook and refresh code, and drops that schema on exit. It mocks provider requests and exercises the calendar fallback with Google credentials disabled. Expected diagnostics include a refused merged reply, missing calendar credentials and a proposed email removal with cleanup off.
+
+Check that reference mail and the setter group never get the parent action label, an early request recovers after booking sync, a direct reply goes to the original line once, and a delayed cancellation leaves a newer booking untouched. The same run checks rebooking, fresh requests, next-day confirmations, expiration at Eastern midnight and preservation of unrelated labels.
+
 ## Retrospective evaluation on December 30, 2026
 
 [Case ledger](cases.csv) contains 156 selected real events. Run `node scripts/score-demo-inbox.mjs` to recompute the tables from recorded decisions. The repository contains no raw inbox extracts. Unit tests in `routing.test.ts` use synthetic scenarios to exercise the implementation.
@@ -35,7 +54,7 @@ Applying the daily action criterion at arrival to 63 stored calendar decisions g
 | Review 51 | 19/25/6/1 | 18/0/31/2 | 43.2% → 100% | 95.0% → 90.0% |
 | Held 12 | 12/0/0/0 | 12/0/0/0 | 100% → 100% | 100% → 100% |
 
-Both missed declines concerned the same cancellation. Its structured notice still routed. All held calendar cases were positive, so this split cannot validate the reduction in false positives. The original raw content was discarded. The ledger lacks enough wording and sender details to rescore human replies or text requests under the new definition. Synthetic tests cover midnight rollover and the additional checks for declines and cancellations inside otherwise routine messages. The historical figures predate those body checks.
+Both missed declines concerned the same cancellation. Its structured notice still routed. All held calendar cases were positive, so this split cannot validate the reduction in false positives. The original raw content was discarded. The ledger lacks enough wording and sender details to rescore human replies or text requests under the new definition. Synthetic tests cover midnight rollover and the additional checks for declines and cancellations inside otherwise routine messages. The historical figures predate those body checks and the subsequent routing review. The integration fixtures are separate from these figures.
 
 ### Earlier evaluation of general relevance
 
@@ -71,6 +90,6 @@ Manually mark route (+) for coordination, attendance problems, prep, timing chan
 
 1. With read-only DB access and the existing Missive label configuration run `npx tsx scripts/preview-demo-emails.ts --before-migration`. Omit the flag once the schema and fresh verification stamps exist. This script only reads, never calls AI and has no apply mode. Keep the ID-level output restricted.
 2. At 18:54 UTC on December 30, the read-only inventory found **71 open Demo Emails conversations**. Two calendar cancellations or declines belonged in Demos. Six updates belonged only under Demo Emails. Of the 39 proposed removals from both labels, 23 were from earlier days, six were routine notices, four were superseded updates and six were unrelated, promo or reconnect mail. Leave 24 for review, consisting of 19 inactive notices and five unresolved identities. This is a snapshot of existing labels. It is separate from the historical evaluation.
-3. **Get Colin's approval before any cleanup, merge or deployment.** No historical inventory is imported by this migration. Before any approved rollout apply `20261230170000_missive_demo_routing` and verify sync, catch-up coverage, outbound line identity and opt-outs. The [branch-specific deployment rule](https://vercel.com/docs/project-configuration/git-configuration) suppresses automatic Vercel previews for this PR branch.
+3. **Get Colin's approval before any cleanup, merge or deployment.** No historical inventory is imported by this migration. Before any approved rollout apply `20261230170000_missive_demo_routing` and verify `MISSIVE_ORGANIZATION_ID`, all five label IDs, sync, catch-up coverage, outbound line identity and opt-outs. Confirm the Missive parent mailbox displays conversations carrying the parent label without automatically including all its subtags. Review any unresolved merge or removal warnings. The [branch-specific deployment rule](https://vercel.com/docs/project-configuration/git-configuration) suppresses automatic Vercel previews for this PR branch.
 4. Leave `MISSIVE_DEMO_EMAIL_CLEANUP` off while comparing logged proposed removals with human review. It requires `MISSIVE_EMAIL_FILTER_ENABLED=true` and explicit enablement for managed email removals. For historical work, use a separately approved list of exact conversations. Re-read current labels, latest messages and booking state immediately before any change. Skip changed or uncertain rows. For reference mail remove only Demos. For expired mail remove Demo Emails and Demos. Preserve Demos wherever a same-day request still needs it. Preserve both roster labels and unrelated labels.
 5. Compare counts, inspect exceptions and retain a restricted log of the exact labels removed. Disable the cleanup flag to halt automatic removals. Roll back by adding back only those labels. Never archive, close, delete or modify Gmail.

@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "test:demo-inbox": "tsx scripts/smoke-demo-inbox.ts",
     "dev": "next dev",
     "build": "prisma generate && next build",
     "postinstall": "prisma generate",

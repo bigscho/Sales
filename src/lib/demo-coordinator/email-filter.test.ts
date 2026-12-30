@@ -1050,3 +1050,98 @@ test("live routing without parent Demos stays Demo Emails only", async () => {
   assert.equal(routed.labeled, true);
   assert.deepEqual(calls, [["label-mia-demo"]]);
 });
+
+test("provider event identity beats contact matches, including the same prospect rebooking", async () => {
+  const current = { ...scheduled(prospects[0]), calendarEventId: "calendly_current" };
+  const other = { ...scheduled(prospects[1]), calendarEventId: "calendly_other" };
+  const lookup = lookups({ findBookedProspects: async () => [other, current] });
+  const cancel = mail({
+    fromName: "Calendly", fromEmail: "notifications@calendly.com",
+    subject: "Canceled: Jane Doe", body: "This event has been canceled.",
+    calendlyEventId: "current",
+  });
+  assert.equal((await decideEmailFilter(cancel, lookup)).demo?.key, current.key);
+  assert.equal((await decideEmailFilter({ ...cancel, calendlyEventId: "prior" }, lookup)).action, "skip");
+  const noName = { ...cancel, subject: "Canceled: Demo", calendlyEventId: "other" };
+  assert.equal((await decideEmailFilter(noName, lookup)).demo?.key, other.key);
+});
+
+test("a superseded Calendly cancellation cannot become a standalone event", async () => {
+  const message = mail({
+    fromName: "Calendly", fromEmail: "notifications@calendly.com",
+    subject: "Canceled: Grassfed Demo with Jane Doe on 31 December 2026",
+    body: "Invitee Email: jane@example.com Event Date/Time: 01:00pm - Thursday, 31 December 2026 (Eastern Time - US & Canada)",
+    calendlyEventId: "prior",
+  });
+  const none = lookups({ findBookedProspects: async () => [], hasBookingForCalendlyEvent: async id => id === "prior" });
+  assert.equal((await decideEmailFilter(message, none)).action, "skip");
+  assert.equal((await decideEmailFilter({ ...message, calendlyEventId: "unseen" }, none)).kind, "cancel");
+  const moved = { ...scheduled(prospects[0]), demoDate: new Date("2027-01-08T21:00Z") };
+  assert.equal((await decideEmailFilter(message, lookups({ findBookedProspects: async () => [moved] }))).action, "skip");
+});
+
+test("calendar notices use the exact attendee address and check the responding guest", async () => {
+  const gcal = mail({
+    fromName: "Google Calendar", fromEmail: "calendar-notification@google.com",
+    subject: "Declined: Grassfed Demo", body: "jane@example.com declined this invitation.",
+  });
+  assert.equal((await decideEmailFilter(gcal, lookups())).kind, "cancel");
+  assert.equal((await decideEmailFilter({ ...gcal, body: "otherjane@example.com declined this invitation." }, lookups())).action, "skip");
+  assert.equal((await decideEmailFilter({
+    ...gcal, subject: "Declined: Jane Doe and Colin", body: "Other Guest declined this invitation.",
+  }, lookups())).action, "skip_noise");
+  const reply = { ...gcal, subject: "Updated invitation: Jane Doe", body: "Other Guest declined this invitation." };
+  assert.equal((await decideEmailFilter(reply, lookups())).kind, "update");
+});
+
+test("late provider RSVP outranks update controls, quoted and unrelated content stays out", async () => {
+  const header = "Here is your event information. ".repeat(20);
+  const update = mail({ fromEmail: "calendar-notification@google.com", fromName: "Google Calendar",
+    subject: "Updated invitation: Jane Doe" });
+  for (const [tail, kind] of [
+    ["Jane Doe declined this invitation.", "cancel"],
+    ["Cancel or reschedule the appointment here", "update"],
+    ["On Monday morning Colin wrote:\nJane Doe declined this invitation.", "update"],
+  ]) {
+    assert.equal((await decideEmailFilter({ ...update, body: header + tail }, lookups())).kind, kind);
+  }
+});
+
+test("an alternate address answering an outbound change question may use RFC reply headers", async () => {
+  const reply = mail({ fromEmail: "personal@example.net", fromName: null, headers: { "In-Reply-To": "<a@example.org>" },
+    subject: "Times", body: "Sure" });
+  const decision = await decideEmailFilter(reply, lookups({
+    threadEvidence: async () => ({ recipients: ["jane@example.com"], previous: "Could we reschedule to Friday?" }),
+  }));
+  assert.equal(decision.kind, "request");
+  assert.equal(decision.demo?.email, "jane@example.com");
+});
+
+test("a human request nested in an accepted invitation is still a change", async () => {
+  const reply = mail({ subject: "Re: Accepted: Demo", body: "Could we move it to Friday?" });
+  assert.equal((await decideEmailFilter(reply, lookups())).kind, "request");
+  const clientFault = lookups({ findClientByEmail: async e => {
+    if (e === "jane@example.com") throw new Error("temporary failure");
+    return null;
+  } });
+  assert.equal((await decideEmailFilter({ ...reply, fromEmail: "personal@example.org" }, clientFault)).reason, "client_lookup_failed");
+});
+
+test("only an explicit change verdict may promote ambiguous linked mail into Demos", async () => {
+  const msg = mail({ subject: "Question", body: "What about a rain check?" });
+  const verdict = parseAiTriageResponse('{"route_to_mia":true,"change_requested":true}');
+  assert.equal(verdict, "request");
+  assert.equal((await decideEmailFilter(msg, lookups(), { classifyUnknown: async () => verdict })).kind, "request");
+  assert.equal((await decideEmailFilter(msg, lookups(), { classifyUnknown: async () => true })).kind, "reply");
+  assert.equal(parseAiTriageResponse('{"route_to_mia":false,"change_requested":true}'), false);
+  assert.notEqual(parseAiTriageResponse('{"route_to_mia":true,"change_requested":"true"}'), "request");
+});
+
+test("a short reschedule reply can inherit an old RSVP subject, but not a stale event's question", async () => {
+  const reply = mail({ subject: "Re: Accepted: Demo", body: "Sure" });
+  const lookup = (demoKey: string) => lookups({
+    threadEvidence: async () => ({ demoKey, previous: "Can we reschedule to Friday?" }),
+  });
+  assert.equal((await decideEmailFilter(reply, lookup("Jane Doe"))).kind, "request");
+  assert.notEqual((await decideEmailFilter(reply, lookup("prior-booking"))).kind, "request");
+});

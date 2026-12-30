@@ -11,7 +11,7 @@ export async function scheduledDemos(now: Date, beforeMigration = false): Promis
   const [bookings, items, requests] = await Promise.all([
     prisma.booking.findMany({
       where: { supersededAt: null, demoDate, demo: { isNot: null } },
-      select: { ...identity, id: true, demoDate: true, inviteAcceptedAt: true, demo: { select: { status: true, closer: { select: { name: true } } } } },
+      select: { ...identity, id: true, calendarEventId: true, demoDate: true, inviteAcceptedAt: true, demo: { select: { status: true, closer: { select: { name: true } } } } },
     }),
     beforeMigration ? [] : prisma.demoCoordinatorItem.findMany({
       where: { kind: "confirm", demoDate, verifiedDemoAt: { gte: new Date(+now - HOUR) } },
@@ -31,7 +31,7 @@ export async function scheduledDemos(now: Date, beforeMigration = false): Promis
     const key = "booking:" + b.id;
     const item = live.get(key);
     demos.push({
-      key, demoDate: item?.demoDate ?? b.demoDate, status: b.demo!.status,
+      key, calendarEventId: b.calendarEventId, demoDate: item?.demoDate ?? b.demoDate, status: b.demo!.status,
       closerName: b.demo?.closer?.name ?? item?.closerName,
       name: b.prospectName, email: b.prospectEmail || item?.prospectEmail || null,
       phone: b.prospectPhone || item?.prospectPhone || null, groupId: item?.groupId,

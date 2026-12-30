@@ -4,7 +4,7 @@
 // channels, so this cron (plus the inline hooks) is what keeps labels truthful
 // — including removing yesterday's Same-Day Reschedules label after midnight ET.
 
-import { activeDemo } from "./routing";
+import { activeDemo, type ScheduledDemo } from "./routing";
 import { scheduledDemos } from "./routing-prod";
 import { isDemoClient } from "./email-filter";
 import { prodEmailFilterLookups } from "./email-filter-prod";
@@ -213,6 +213,14 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
     }
   }
 
+  // Run the bounded email workload before the potentially slow text discovery
+  // pass. A lookup or API failure on either channel should not starve the other.
+  try {
+    await reconcileDemoEmails(now);
+  } catch {
+    errors.push("demo_email_reconciliation_failed");
+  }
+
   // === Missive shared-label sync ===
   let labelUpdates = 0;
   const todayLabel = process.env.MISSIVE_LABEL_TODAYS_DEMOS_ID;
@@ -238,8 +246,34 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
       const byGroup = new Map(groups.map(g => [g.groupId, g]));
       const byKey = new Map(demos.map(d => [d.key, d]));
       const verified = new Map(demos.filter(d => d.groupId).map(d => [d.groupId, d]));
+      const [requests, managedMail] = await Promise.all([
+        prisma.demoCoordinatorItem.findMany({
+          where: { kind: "reschedule", listDateEt: today, rebookedAt: null },
+          select: { groupId: true, sourceKey: true },
+        }),
+        prisma.missiveDemoEmail.findMany({
+          where: {
+            conversationId: { in: conversations.map(c => c.missiveConversationId!) },
+            kind: { in: ["cancel", "request"] }, OR: [{ labeled: true }, { dirty: true }],
+          },
+          select: { conversationId: true },
+        }),
+      ]);
+      const emailIds = new Set(managedMail.map(r => r.conversationId));
+      const frozen = await prisma.booking.findMany({
+        where: {
+          id: { in: requests.filter(r => r.sourceKey.startsWith("booking:")).map(r => r.sourceKey.slice(8)) },
+          OR: [{ supersededAt: { not: null } }, { demo: { status: { in: ["showed", "rescheduled"] } } }],
+        },
+        select: { id: true },
+      });
+      const resolved = new Set(frozen.map(b => "booking:" + b.id));
       const lookups = prodEmailFilterLookups();
       const clients = new Map<string, boolean>();
+      const client = async (demo: ScheduledDemo) => {
+        if (!clients.has(demo.key)) clients.set(demo.key, !!await isDemoClient(demo, lookups));
+        return clients.get(demo.key);
+      };
       const demoDayByGroup = new Map<string, string>();
       for (const conv of conversations) {
         const group = byGroup.get(conv.groupId);
@@ -248,29 +282,18 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
         if (!demo || !activeDemo(demo, now)) continue;
         const day = etDateString(demo.demoDate);
         if (day !== today && day !== nextDemoDay) continue;
-        if (!clients.has(demo.key)) clients.set(demo.key, !!await isDemoClient(demo, lookups));
-        if (clients.get(demo.key)) continue;
-        demoDayByGroup.set(conv.groupId, day);
+        if (!await client(demo)) demoDayByGroup.set(conv.groupId, day);
       }
 
-      // Open same-day reschedules per group.
-      const openReschedules = await prisma.demoCoordinatorItem.findMany({
-        where: {
-          kind: "reschedule",
-          listDateEt: today,
-          rebookedAt: null,
-        },
-        select: { groupId: true, sourceKey: true },
-      });
-      const openRescheduleGroups = new Set(openReschedules.map((r) => r.groupId));
-      const openKeys = new Set(openReschedules.map((r) => r.sourceKey));
-      // A direct reply and a group request can share one coordinator row.
-      // Do not promote every conversation associated with that booking.
-      const actionIds = new Set(conversations.filter(c =>
-        openRescheduleGroups.has(c.groupId) ||
-        (c.routeReason === "request" && c.routedAt && isCurrentCoordinatorDay(c.routedAt, now) &&
-         c.demoKey && openKeys.has(c.demoKey))
-      ).map(c => c.missiveConversationId));
+      const openRescheduleGroups = new Set<string>();
+      const openKeys = new Set<string>();
+      for (const request of requests) {
+        if (resolved.has(request.sourceKey)) continue;
+        const demo = byKey.get(request.sourceKey);
+        if (demo && await client(demo)) continue;
+        if (request.groupId) openRescheduleGroups.add(request.groupId);
+        openKeys.add(request.sourceKey);
+      }
 
       const updates: LabelUpdate[] = [];
       for (const conv of conversations) {
@@ -281,7 +304,14 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
           demoDay,
           today,
           nextDemoDay,
-          hasOpenReschedule: actionIds.has(conv.missiveConversationId),
+          // A group and a direct text may have requested the same change.
+          // Keep each actual requester, never every thread for that prospect.
+          hasOpenReschedule: (byGroup.has(conv.groupId) || conv.groupId.startsWith("dm:")) && (
+            openRescheduleGroups.has(conv.groupId) ||
+            (conv.routeReason === "request" && !!conv.routedAt && isCurrentCoordinatorDay(conv.routedAt, now) &&
+              !!conv.demoKey && openKeys.has(conv.demoKey))
+          ),
+          hasManagedEmailChange: emailIds.has(conv.missiveConversationId!),
           labels: {
             today: todayLabel,
             tomorrow: tomorrowLabel,
@@ -299,6 +329,7 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
       }
       const results = await setConversationLabelsBatch(updates);
       labelUpdates = results.filter((r) => r.ok).length;
+      if (results.some(r => !r.ok)) errors.push("missive_label_update_failed");
       // Missive merged some conversations? Re-point our mapping at the survivor.
       for (const r of results) {
         if (r.ok && r.resultId && r.resultId !== r.requestedId) {
@@ -309,12 +340,6 @@ export async function refreshCoordinator(now = new Date()): Promise<RefreshResul
         }
       }
     }
-  }
-
-  try {
-    await reconcileDemoEmails(now);
-  } catch {
-    errors.push("demo_email_reconciliation_failed");
   }
 
   await prisma.syncLog.create({

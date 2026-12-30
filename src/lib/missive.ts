@@ -560,6 +560,21 @@ export interface LabelUpdateResult {
   ok: boolean;
 }
 
+// Missive requires exactly one operation per conversation. A merged group
+// can appear under two mapping rows. Keep the union of their needed labels.
+function combineLabels(updates: LabelUpdate[]): LabelUpdate[] {
+  const unique = new Map<string, { add: Set<string>; remove: Set<string> }>();
+  for (const update of updates) {
+    const entry = unique.get(update.id) ?? { add: new Set<string>(), remove: new Set<string>() };
+    update.addSharedLabels?.forEach(label => entry.add.add(label));
+    update.removeSharedLabels?.forEach(label => entry.remove.add(label));
+    unique.set(update.id, entry);
+  }
+  return Array.from(unique, ([id, { add, remove }]) => ({
+    id, addSharedLabels: [...add], removeSharedLabels: [...remove].filter(label => !add.has(label)),
+  }));
+}
+
 /** Batch label updates — PATCH /v1/conversations/:id1,:id2 in batches of 25. */
 export async function setConversationLabelsBatch(
   updates: LabelUpdate[],
@@ -567,8 +582,9 @@ export async function setConversationLabelsBatch(
   fetchImpl: FetchLike = fetch
 ): Promise<LabelUpdateResult[]> {
   const results: LabelUpdateResult[] = [];
-  for (let i = 0; i < updates.length; i += 25) {
-    const batch = updates.slice(i, i + 25);
+  const unique = combineLabels(updates);
+  for (let i = 0; i < unique.length; i += 25) {
+    const batch = unique.slice(i, i + 25);
     const ids = batch.map((u) => encodeURIComponent(u.id)).join(",");
     const body = {
       conversations: batch.map((u) => ({
@@ -585,24 +601,20 @@ export async function setConversationLabelsBatch(
         env,
         fetchImpl
       );
-      let errBody = "";
       const data = res.ok
         ? ((await res.json().catch(() => null)) as { conversations?: { id?: string }[] } | null)
         : null;
-      if (!res.ok) {
-        errBody = await res.text().catch(() => "");
-        console.error("missive label batch failed:", {
-          status: res.status,
-          body: errBody.slice(0, 300),
-        });
-      }
-      const returned = Array.isArray(data?.conversations) ? data!.conversations! : [];
-      for (let j = 0; j < batch.length; j++) {
-        results.push({
-          requestedId: batch[j].id,
-          resultId: returned[j]?.id ?? (res.ok ? batch[j].id : null),
-          ok: res.ok,
-        });
+      if (!res.ok) console.error("missive label batch failed", { status: res.status, count: batch.length });
+      // Never associate the wrong SendBlue recipient with a conversation if
+      // the API reorders its results or returns an incomplete set.
+      const returned = new Set(Array.isArray(data?.conversations)
+        ? data.conversations.map(c => c.id).filter((id): id is string => !!id)
+        : []);
+      const unknown = [...returned].filter(id => !batch.some(u => u.id === id));
+      const singleMerge = returned.size === batch.length && unknown.length === 1 ? unknown[0] : null;
+      for (const { id } of batch) {
+        const resultId = returned.has(id) ? id : singleMerge;
+        results.push({ requestedId: id, resultId, ok: resultId !== null });
       }
     } catch (err) {
       for (const u of batch) results.push({ requestedId: u.id, resultId: null, ok: false });
@@ -613,10 +625,19 @@ export async function setConversationLabelsBatch(
 }
 
 /** Never remove a parent on a failed read or a merged conversation. */
-export async function getSharedLabelIds(id: string): Promise<string[] | null> {
-  const res = await missiveFetch(`/conversations/${encodeURIComponent(id)}`, { method: "GET" }, process.env, fetch);
-  if (!res.ok) return null;
-  const data = await res.json() as { conversations?: { id: string; shared_labels?: { id: string }[] }[] };
-  const conv = data.conversations?.find(c => c.id === id);
-  return conv?.shared_labels?.map(l => l.id) ?? null;
+export async function getSharedLabelIds(
+  id: string,
+  env: EnvLike = process.env,
+  fetchImpl: FetchLike = fetch
+): Promise<string[] | null> {
+  try {
+    const res = await missiveFetch(`/conversations/${encodeURIComponent(id)}`, { method: "GET" }, env, fetchImpl);
+    if (!res.ok) return null;
+    const data = await res.json() as { conversations?: { id: string; shared_labels?: { id: string }[] }[] };
+    const labels = data.conversations?.find(c => c.id === id)?.shared_labels;
+    if (!Array.isArray(labels) || labels.some(l => !l.id)) return null;
+    return labels.map(l => l.id);
+  } catch {
+    return null;
+  }
 }

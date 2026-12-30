@@ -29,9 +29,11 @@ CREATE TABLE "MissiveDemoRetry" (
     "messageId" TEXT NOT NULL,
     "conversationId" TEXT NOT NULL,
     "receivedAt" TIMESTAMP(3) NOT NULL,
-
+    "lastAttemptAt" TIMESTAMP(3),
     CONSTRAINT "MissiveDemoRetry_pkey" PRIMARY KEY ("messageId")
 );
 
 -- CreateIndex
 CREATE INDEX "MissiveDemoEmail_labeled_dirty_idx" ON "MissiveDemoEmail"("labeled", "dirty");
+
+CREATE INDEX "MissiveDemoRetry_lastAttemptAt_receivedAt_idx" ON "MissiveDemoRetry"("lastAttemptAt", "receivedAt");

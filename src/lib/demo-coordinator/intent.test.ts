@@ -55,3 +55,13 @@ test("empty / non-string input returns null", () => {
   assert.equal(detectRescheduleIntent(null), null);
   assert.equal(detectRescheduleIntent(undefined), null);
 });
+
+test("a changed slot or inability to attend requires work, completed changes do not", () => {
+  for (const text of ["I’m unable to join", "Tomorrow doesn’t work", "Can we move my appt?", "Can we meet earlier?", "I have a conflict"]) {
+    assert.equal(detectRescheduleIntent(text), "reschedule", text);
+  }
+  for (const text of ["Thanks for rescheduling", "Thank you for canceling", "Don't cancel", "We already rebooked", "I canceled my subscription"]) {
+    assert.equal(detectRescheduleIntent(text), null, text);
+  }
+  assert.equal(detectRescheduleIntent("Don't cancel, can we reschedule?"), "reschedule");
+});

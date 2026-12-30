@@ -5,6 +5,8 @@
 
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { bookingPhoneFilters, normalizePhone10 } from "./keys";
+import { normalizeCallLog } from "./call-log";
 import { etDateString } from "./et-days";
 import type { LiveDemoDisplay } from "./live-sync";
 
@@ -38,64 +40,84 @@ export function withSource(sources: string[] | undefined | null, source: string)
 
 // === Key migration ===
 
-/**
- * Migrate an item stored under a non-booking key to booking:<id>, merging into
- * an existing booking-keyed row (call log with more attempts wins; notes concat;
- * sources union) so state never splits across keys. Runs in one transaction.
- */
-export async function migrateSourceKeyToBooking(
-  kind: string,
-  listDateEt: string,
-  fromKeys: string[],
-  bookingId: string
-): Promise<void> {
-  const toKey = `booking:${bookingId}`;
-  const candidates = fromKeys.filter((k) => k && k !== toKey);
-  if (candidates.length === 0) return;
-  await prisma.$transaction(async (tx) => {
-    const fromRows = await tx.demoCoordinatorItem.findMany({
-      where: { kind, listDateEt, sourceKey: { in: candidates } },
-    });
-    if (fromRows.length === 0) return;
-    const target = await tx.demoCoordinatorItem.findUnique({
-      where: { kind_sourceKey_listDateEt: { kind, sourceKey: toKey, listDateEt } },
-    });
-    if (!target) {
-      // Simple rename of the richest row; extra rows merge into it below.
-      const [first, ...rest] = fromRows;
-      await tx.demoCoordinatorItem.update({
-        where: { id: first.id },
-        data: { sourceKey: toKey, bookingId },
-      });
-      for (const row of rest) {
-        await tx.demoCoordinatorItem.delete({ where: { id: row.id } });
-      }
-      return;
-    }
-    for (const row of fromRows) {
-      const keepRowLog = row.callAttempts > target.callAttempts;
-      await tx.demoCoordinatorItem.update({
-        where: { id: target.id },
-        data: {
-          bookingId,
-          ...(keepRowLog
-            ? { callLog: row.callLog ?? Prisma.JsonNull, callAttempts: row.callAttempts }
-            : {}),
-          notes: [target.notes, row.notes].filter(Boolean).join("\n") || null,
-          sources: Array.from(new Set([...(target.sources || []), ...(row.sources || [])])),
-          confirmStatus: target.confirmStatus === "pending" ? row.confirmStatus : target.confirmStatus,
-          surfacedAt: target.surfacedAt ?? row.surfacedAt,
-          lastSeenInboundAt:
-            (row.lastSeenInboundAt?.getTime() ?? 0) > (target.lastSeenInboundAt?.getTime() ?? 0)
-              ? row.lastSeenInboundAt
-              : target.lastSeenInboundAt,
-          rebookedAt: target.rebookedAt ?? row.rebookedAt,
-          rebookedFor: target.rebookedFor ?? row.rebookedFor,
-        },
-      });
-      await tx.demoCoordinatorItem.delete({ where: { id: row.id } });
-    }
+// A provider-only item can gain its Booking after the email or text arrives.
+// Move the roster (demo day), work queue (receipt day), and conversation
+// references together. Repeated syncs should perform no writes to old work.
+async function mergeCoordinatorRows(tx: Prisma.TransactionClient, kind: string, listDateEt: string,
+  fromKeys: string[], bookingId: string) {
+  const toKey = "booking:" + bookingId;
+  const rows = await tx.demoCoordinatorItem.findMany({
+    where: { kind, listDateEt, sourceKey: { in: [...fromKeys, toKey] } },
+    orderBy: [{ callAttempts: "desc" }, { createdAt: "asc" }],
   });
+  const target = rows.find(r => r.sourceKey === toKey) ?? rows[0];
+  if (!target || (target.sourceKey === toKey && rows.length === 1)) return;
+  const latest = (key: "rebookedAt" | "lastSeenInboundAt") =>
+    rows.filter(r => r[key]).sort((a, b) => Number(b[key]) - Number(a[key]))[0];
+  const rebook = latest("rebookedAt");
+  // A booking and its mirror can each have calls recorded before sync.
+  // Combine distinct attempts in time order using the same three-call cap.
+  const calls = rows.flatMap(row => normalizeCallLog(row.callLog));
+  const log = normalizeCallLog([...new Map(calls.map(c => [c.at, c])).values()]
+    .sort((a, b) => a.at.localeCompare(b.at)));
+  const groupId = target.groupId ?? rows.find(r => r.groupId)?.groupId;
+  await tx.demoCoordinatorItem.update({
+    where: { id: target.id },
+    data: {
+      sourceKey: toKey, bookingId, groupId,
+      callLog: log.map(entry => ({ ...entry })),
+      callAttempts: log.length,
+      notes: Array.from(new Set(rows.map(r => r.notes).filter(Boolean))).join("\n") || null,
+      sources: Array.from(new Set(rows.flatMap(r => r.sources))),
+      confirmStatus: target.confirmStatus === "pending"
+        ? rows.find(r => r.confirmStatus !== "pending")?.confirmStatus ?? "pending"
+        : target.confirmStatus,
+      rescheduleReason: target.rescheduleReason ?? rows.find(r => r.rescheduleReason)?.rescheduleReason,
+      surfacedAt: target.surfacedAt ?? rows.find(r => r.surfacedAt)?.surfacedAt,
+      lastSeenInboundAt: latest("lastSeenInboundAt")?.lastSeenInboundAt,
+      rebookedAt: rebook?.rebookedAt, rebookedFor: rebook?.rebookedFor,
+    },
+  });
+  const merged = rows.filter(r => r.id !== target.id);
+  if (merged.length) await tx.demoCoordinatorItem.deleteMany({ where: { id: { in: merged.map(r => r.id) } } });
+}
+
+function sourceAliases(item: LiveDemoDisplay) {
+  return [
+    item.calendlyEventUuid ? "calendly:" + item.calendlyEventUuid : null,
+    item.gcalEventId ? "gcal:" + item.gcalEventId : null,
+    item.groupId ? "sendblue:" + item.groupId : null,
+  ].filter((k): k is string => !!k);
+}
+
+async function linkBookingAliases(items: LiveDemoDisplay[]) {
+  const today = etDateString(new Date());
+  const booked = items.filter(i => i.bookingId);
+  const aliases = booked.flatMap(sourceAliases);
+  if (!aliases.length) return;
+  // One preflight per roster, rather than opening a transaction for every
+  // booking on every sidebar read. Leave ambiguous shared aliases unlinked.
+  const [cards, mail, texts] = await Promise.all([
+    prisma.demoCoordinatorItem.findMany({
+      where: { sourceKey: { in: aliases }, listDateEt: { in: [today, ...booked.map(i => i.demoDateEt)] } },
+      select: { sourceKey: true },
+    }),
+    prisma.missiveDemoEmail.findMany({ where: { demoKey: { in: aliases } }, select: { demoKey: true } }),
+    prisma.missiveConversation.findMany({ where: { demoKey: { in: aliases } }, select: { demoKey: true } }),
+  ]);
+  const existing = new Set([...cards.map(c => c.sourceKey), ...mail.map(m => m.demoKey), ...texts.map(t => t.demoKey)]);
+  for (const item of booked) {
+    const keys = sourceAliases(item).filter(k => existing.has(k) && aliases.indexOf(k) === aliases.lastIndexOf(k));
+    if (!keys.length) continue;
+    const bookingId = item.bookingId!;
+    const data = { demoKey: "booking:" + bookingId };
+    await prisma.$transaction(async tx => {
+      await mergeCoordinatorRows(tx, "confirm", item.demoDateEt, keys, bookingId);
+      await mergeCoordinatorRows(tx, "reschedule", today, keys, bookingId);
+      await tx.missiveDemoEmail.updateMany({ where: { demoKey: { in: keys } }, data });
+      await tx.missiveConversation.updateMany({ where: { demoKey: { in: keys } }, data });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }
 }
 
 // === Confirm items (auto-upsert on read) ===
@@ -107,18 +129,11 @@ export async function migrateSourceKeyToBooking(
  * day she called — Friday calls on Monday demos survive the weekend.
  */
 export async function upsertConfirmItems(items: LiveDemoDisplay[]): Promise<void> {
+  await linkBookingAliases(items);
   for (const item of items) {
     const listDateEt = item.demoDateEt;
-    if (item.bookingId) {
-      const altKeys = [
-        item.calendlyEventUuid ? `calendly:${item.calendlyEventUuid}` : null,
-        item.gcalEventId ? `gcal:${item.gcalEventId}` : null,
-        item.groupId ? `sendblue:${item.groupId}` : null,
-      ].filter((k): k is string => !!k);
-      await migrateSourceKeyToBooking("confirm", listDateEt, altKeys, item.bookingId);
-    }
     const display = {
-      verifiedDemoAt: item.verifiedDemo ? new Date() : null,
+      verifiedDemoAt: item.verifiedDemoAt ? new Date(item.verifiedDemoAt) : null,
       bookingId: item.bookingId,
       demoDate: new Date(item.demoDate),
       prospectName: item.prospectName,
@@ -177,6 +192,7 @@ export interface RescheduleUpsertInput {
   source: string; // text | calendly | email | no_show | manual
   addedBy: string; // sidebar | sendblue_inbound | calendly_webhook | sync
   now?: Date;
+  inboundAt?: Date; // Original provider time, never a retry timestamp.
 }
 
 /**
@@ -197,10 +213,14 @@ export async function upsertRescheduleItem(input: RescheduleUpsertInput) {
     return prisma.demoCoordinatorItem.update({
       where: { id: existing.id },
       data: {
+        // A new request after Mia rebooked is fresh work. A delayed
+        // delivery or a retry of the earlier one cannot reopen it.
+        ...(existing.rebookedAt && input.inboundAt && input.inboundAt > existing.rebookedAt
+          ? { rebookedAt: null, rebookedFor: null, groupId: input.groupId ?? existing.groupId, surfacedAt: now }
+          : { groupId: existing.groupId ?? input.groupId ?? null }),
         sources: withSource(existing.sources, input.source),
         lastSeenInboundAt: input.addedBy === "sendblue_inbound" ? now : existing.lastSeenInboundAt,
         rescheduleReason: existing.rescheduleReason ?? input.rescheduleReason,
-        groupId: existing.groupId ?? input.groupId ?? null,
         bookingId: existing.bookingId ?? input.bookingId ?? null,
       },
     });
@@ -264,8 +284,8 @@ export async function hasOtherActiveDemoSoon(opts: {
   const horizon = new Date(now.getTime() + (opts.days ?? 14) * 24 * 60 * 60 * 1000);
   const identity: object[] = [];
   if (opts.email) identity.push({ prospectEmail: { equals: opts.email, mode: "insensitive" } });
-  const ten = String(opts.phone ?? "").replace(/\D/g, "").slice(-10);
-  if (ten.length === 10) identity.push({ prospectPhone: { contains: ten } });
+  const ten = normalizePhone10(opts.phone);
+  if (ten) identity.push(...bookingPhoneFilters(ten));
   if (identity.length === 0) return false;
   const hit = await prisma.booking.findFirst({
     where: {
@@ -274,7 +294,7 @@ export async function hasOtherActiveDemoSoon(opts: {
       demoDate: { gte: now, lte: horizon },
       demo: { status: "pending" },
       ...(opts.excludeCalendarEventId
-        ? { calendarEventId: { not: opts.excludeCalendarEventId } }
+        ? { AND: [{ OR: [{ calendarEventId: null }, { calendarEventId: { not: opts.excludeCalendarEventId } }] }] }
         : {}),
     },
     select: { id: true },

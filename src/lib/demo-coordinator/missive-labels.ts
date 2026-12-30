@@ -57,6 +57,8 @@ export interface CoordinatorLabelSyncInput {
   today: string;
   nextDemoDay: string;
   hasOpenReschedule: boolean;
+  /** A shared conversation can also contain a managed email change. */
+  hasManagedEmailChange?: boolean;
   labels: CoordinatorLabelIds;
 }
 
@@ -84,7 +86,10 @@ export function coordinatorConversationLabelUpdate(
     (input.hasOpenReschedule ? add : remove).push(labels.sameDay);
   }
 
-  if (labels.miaInbox) (input.hasOpenReschedule ? add : remove).push(labels.miaInbox);
+  if (labels.miaInbox) {
+    if (input.hasOpenReschedule) add.push(labels.miaInbox);
+    else if (!input.hasManagedEmailChange) remove.push(labels.miaInbox);
+  }
 
   return { add: uniqueLabelIds(add), remove: uniqueLabelIds(remove) };
 }

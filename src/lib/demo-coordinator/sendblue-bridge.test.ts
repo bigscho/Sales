@@ -459,3 +459,38 @@ test("a setter handoff stays on the day roster until a prospect replies in the e
     else process.env.MISSIVE_LABEL_MIA_INBOX_ID = prior;
   }
 });
+
+test("failed mapping or queue writes release the inbound claim for catch-up", async () => {
+  for (const stage of ["mapping", "queue"]) {
+    const h = harness();
+    const msg = inbound({ content: "Please cancel" });
+    const retry = { ...h.deps, db: { ...h.deps.db } };
+    const fail = async (): Promise<never> => { throw Error("transient"); };
+    if (stage === "mapping") h.deps.db.upsertConversation = fail;
+    else h.deps.onRescheduleIntent = fail;
+    assert.equal((await processSendblueForMissive(msg, { internal: false }, h.deps)).action, "post_failed");
+    assert.equal(h.forwarded.size, 0);
+    assert.equal(h.posts.length, 0);
+    assert.equal((await processSendblueForMissive(msg, { internal: false }, retry)).action, "forwarded");
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.intents.length, 1);
+  }
+});
+
+test("an empty 201 still carries action labels, while a rebooked request cannot reopen", async () => {
+  const before = process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
+  process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID = "requests";
+  try {
+    for (const open of [true, false]) {
+      const h = harness();
+      h.deps.onRescheduleIntent = async () => open;
+      const msg = inbound({ content: "Please cancel" });
+      const result = await processSendblueForMissive(msg, { internal: false }, h.deps);
+      assert.equal(result.action, "forwarded");
+      assert.equal(h.posts[0].addSharedLabels?.includes("requests"), open);
+    }
+  } finally {
+    if (before === undefined) delete process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
+    else process.env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID = before;
+  }
+});

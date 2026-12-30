@@ -1,11 +1,25 @@
 import type { MissiveDemoEmail } from "@prisma/client";
 import type { EmailFilterDecision, IncomingEmail } from "./email-filter";
 import { activeDemo, type ScheduledDemo } from "./routing";
+import { detectRescheduleIntent } from "./intent";
+import { ownReplyText } from "./promo-filter";
 import { isCurrentCoordinatorDay } from "./et-days";
 import { demoEmailRouteLabelIds, type LabelEnv } from "./missive-labels";
 
 export function needsChange(kind: string) {
   return kind === "request" || kind === "cancel";
+}
+
+// Booking and invite feeds can arrive out of order. Only retry potential
+// scheduling mail and only inspect the sender's own words for human requests.
+export function retryableEmail(email: IncomingEmail, decision: EmailFilterDecision) {
+  if (decision.reason !== "no_unique_demo") return false;
+  const own = ownReplyText(email.body || email.preview);
+  const shortReply = /^(?:yes|sure|ok(?:ay)?|yep|no|that works)\b/i.test(own) &&
+    (/^re:/i.test(email.subject) || !!email.references?.length);
+  return shortReply || !!detectRescheduleIntent(own) ||
+    /\b(?:invite|invitation|demo|reschedul\w*|declin\w*|cancel\w*|proposed new time|tentative\w*|appointment|call starting)\b/i.test(email.subject + " " + own) ||
+    /^updated(?: invitation)?:/i.test(email.subject.trim());
 }
 
 // Demo Emails is a reference view. Only today's changes go to Demos.
@@ -17,8 +31,13 @@ export function emailLabelsFor(row: Pick<MissiveDemoEmail, "receivedAt" | "kind"
 export function emailRecord(email: IncomingEmail, decision: EmailFilterDecision, now: Date, old?: MissiveDemoEmail | null): MissiveDemoEmail | null {
   const { conversationId, messageId } = email;
   const receivedAt = email.receivedAt ?? now;
-  if (!conversationId || !messageId || (old && (old.messageId === messageId || old.receivedAt >= receivedAt))) return null;
+  if (!conversationId || !messageId) return null;
   const { demo, kind } = decision;
+  if (old) {
+    if (old.messageId === messageId || old.receivedAt > receivedAt) return null;
+    // Missive timestamps have one-second resolution. Prefer actionable mail on ties.
+    if (+old.receivedAt === +receivedAt && (needsChange(old.kind) || !needsChange(kind || ""))) return null;
+  }
   // Ordinary follow-ups cannot bump a request across midnight, or replace
   // its reason while it is still waiting for the next reconciliation.
   if (old && needsChange(old.kind) && (old.labeled || old.dirty) && !needsChange(kind || "")) return null;
@@ -66,8 +85,8 @@ export function wantedEmails(rows: MissiveDemoEmail[], demos: ScheduledDemo[], n
   return wanted;
 }
 
-export function removableEmailLabels(actual: string[], env: LabelEnv = process.env) {
+export function removableEmailLabels(actual: string[], env: LabelEnv = process.env, ownsParent = true) {
   const open = env.MISSIVE_LABEL_SAME_DAY_RESCHEDULES_ID;
-  const keepParent = !open || actual.includes(open);
+  const keepParent = !ownsParent || !open || actual.includes(open);
   return demoEmailRouteLabelIds(env).filter(id => actual.includes(id) && (!keepParent || id !== env.MISSIVE_LABEL_MIA_INBOX_ID));
 }

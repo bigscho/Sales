@@ -19,7 +19,7 @@ import {
   formatInboundSenderName,
   formatSendblueThreadTitle,
 } from "./thread-title";
-import { miaInboxLabelId, uniqueLabelIds } from "./missive-labels";
+import { miaInboxLabelId, sameDayRescheduleLabelIds, uniqueLabelIds } from "./missive-labels";
 import type { TextRoute } from "./text-routing";
 
 /** Echo race window: SendBlue may echo our own send before the Missive webhook
@@ -94,12 +94,13 @@ export interface BridgeDeps {
     conversationSubject?: string | null;
     addSharedLabels?: string[];
   }): Promise<PostMessageResult>;
-  /** Inbound reschedule intent hit — upserts today's reschedule item + label. */
+  /** Persist before posting. A false result means the item was already rebooked. */
   onRescheduleIntent(
     intent: "cancel" | "reschedule",
     groupId: string,
-    conversationId: string | null
-  ): Promise<void>;
+    conversationId: string | null,
+    inboundAt?: Date
+  ): Promise<boolean | void>;
 }
 
 export interface BridgeResult {
@@ -196,29 +197,32 @@ export async function processSendblueForMissive(
   const claim = await deps.db.claimForwarded(handle, groupId, direction);
   if (claim === "duplicate") return { action: "duplicate" };
 
-  // Conversation row first (unique groupId serializes two simultaneous first
-  // messages; Missive-side `references` threading dedupes the rest).
-  const conversation = await deps.db.upsertConversation(groupId, route);
-  const meta = await deps.threadMeta(groupId);
-  const fromId = fromNumber == null ? groupId : String(fromNumber);
-  const fromName = isOutbound
-    ? "Grassfed SendBlue"
-    : formatInboundSenderName(fromId, {
-        prospectName: meta.fromName,
-        prospectPhone: meta.prospectPhone,
-        closerName: meta.closerName,
-      });
-  const conversationSubject =
-    meta.subject || formatSendblueThreadTitle(meta.fromName);
-
-  // Day labels are rosters. Only a change request promotes the
-  // thread into Demos, even if the setter already created the conversation.
-  const labels = uniqueLabelIds([
-    ...(conversation.missiveConversationId ? [] : meta.labelIds),
-    route === "request" ? miaInboxLabelId() : undefined,
-  ]);
+  let conversationId: string | null;
   let posted: PostMessageResult;
+  const intent = route === "request" ? detectRescheduleIntent(content) ?? "reschedule" : null;
   try {
+    const conversation = await deps.db.upsertConversation(groupId, route);
+    conversationId = conversation.missiveConversationId;
+    // A message claim is permanent after a successful POST. Persist the
+    // idempotent day item first so a transient write failure can be retried.
+    const open = intent && await deps.onRescheduleIntent(intent, groupId, conversationId, body.date_sent ? sent : undefined) !== false;
+    const meta = await deps.threadMeta(groupId);
+    const fromId = fromNumber == null ? groupId : String(fromNumber);
+    const fromName = isOutbound
+      ? "Grassfed SendBlue"
+      : formatInboundSenderName(fromId, {
+          prospectName: meta.fromName,
+          prospectPhone: meta.prospectPhone,
+          closerName: meta.closerName,
+        });
+    const conversationSubject = meta.subject || formatSendblueThreadTitle(meta.fromName);
+    // Add both action labels in the same request, including on a new
+    // conversation where Missive can return an empty 201 response.
+    const labels = uniqueLabelIds([
+      ...(conversationId ? [] : meta.labelIds),
+      ...(open ? sameDayRescheduleLabelIds() : []),
+      open ? miaInboxLabelId() : undefined,
+    ]);
     posted = await deps.post({
       groupId,
       fromName,
@@ -229,7 +233,7 @@ export async function processSendblueForMissive(
       deliveredAt: body.date_sent && Number.isFinite(+sent)
         ? Math.floor(+sent / 1000)
         : undefined,
-      conversationId: conversation.missiveConversationId,
+      conversationId,
       conversationSubject,
       addSharedLabels: labels.length ? labels : undefined,
     });
@@ -244,17 +248,13 @@ export async function processSendblueForMissive(
     return { action: "post_failed" };
   }
 
-  let conversationId = conversation.missiveConversationId;
   if (posted.conversationId && posted.conversationId !== conversationId) {
-    conversationId = posted.conversationId;
-    await deps.db.saveConversationId(groupId, posted.conversationId);
-  }
-
-  // Inbound reschedule intent — real text messages only, never reactions.
-  let intent: "cancel" | "reschedule" | null = null;
-  if (route === "request") {
-    intent = detectRescheduleIntent(content) ?? "reschedule";
-    await deps.onRescheduleIntent(intent, groupId, conversationId);
+    try {
+      await deps.db.saveConversationId(groupId, posted.conversationId);
+    } catch {
+      // The refresh can discover it by handle. Reposting would duplicate it.
+      console.error("missive bridge mapping deferred");
+    }
   }
 
   return { action: "forwarded", intent };

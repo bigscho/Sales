@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { keepCalendlyEvent } from "@/lib/demo-coordinator/live-demos";
 import { isCurrentCoordinatorDay } from "@/lib/demo-coordinator/et-days";
 import { prisma } from "@/lib/db";
 import { getWeekRange } from "@/lib/utils";
@@ -482,11 +483,30 @@ export async function POST(request: NextRequest) {
       // If this cancel is for an event whose row was already superseded by a
       // reschedule, it's history — do NOT let the email fallback matchers cancel
       // the live successor's pending demo.
-      const exactRow = await prisma.booking.findUnique({ where: { calendarEventId: calendlyId } });
-      if (exactRow?.supersededAt) {
+      // Creation can use a fuzzy time window to find a moved meeting.
+      // Cancellation cannot: the same lead may already have a replacement.
+      if (!eventUuid || (eventTypeName && !keepCalendlyEvent(eventTypeName))) {
+        return NextResponse.json({ received: true, action: "non_demo_skipped" });
+      }
+      let existing = await prisma.booking.findUnique({
+        where: { calendarEventId: calendlyId }, include: { demo: true },
+      });
+      if (existing?.supersededAt) {
         return NextResponse.json({ received: true, action: "canceled_superseded_ignored" });
       }
-      const existing = await findExistingBooking();
+      if (!existing && demoDate && (googleEventId || (inviteeEmail && eventTypeName))) {
+        // A Google mirror can have its own ID. Require the same slot and
+        // unique identity, and never fall back to another Calendly event.
+        const candidates = await prisma.booking.findMany({
+          where: {
+            supersededAt: null, demoDate,
+            ...(googleEventId ? { googleEventId } : { prospectEmail: { equals: inviteeEmail, mode: "insensitive" } }),
+            OR: [{ calendarEventId: null }, { calendarEventId: { not: { startsWith: "calendly_" } } }],
+          },
+          include: { demo: true }, take: 2,
+        });
+        if (candidates.length === 1) existing = candidates[0];
+      }
       if (existing && existing.demo) {
         if (rescheduled) {
           // Don't mark as rescheduled yet — the invitee.created webhook will fire
@@ -521,21 +541,29 @@ export async function POST(request: NextRequest) {
         const { canonicalSourceKey } = await import("@/lib/demo-coordinator/keys");
         const cancelEmail = existing?.prospectEmail || inviteeEmail || null;
         const cancelPhone = existing?.prospectPhone || phone || null;
-        const queue = shouldQueueCalendlyCancel({
-          rescheduled: rescheduled === true,
+        const cancelName = existing?.prospectName || inviteeName || "Unknown";
+        const verified = existing?.demo
+          ? ["pending", "cancelled"].includes(existing.demo.status)
+          : !!(eventTypeName && demoDate && cancelEmail);
+        const queue = verified && !rescheduled && shouldQueueCalendlyCancel({
+          rescheduled,
           hasOtherActiveDemoSoon: await hasOtherActiveDemoSoon({
-            email: cancelEmail,
-            phone: cancelPhone,
-            excludeCalendarEventId: calendlyId,
+            email: cancelEmail, phone: cancelPhone, excludeCalendarEventId: calendlyId,
           }),
         });
         // Webhook retries can arrive the day after the cancellation.
         const canceledAt = new Date(payload.cancellation?.created_at ?? body.created_at ?? Date.now());
-        if (queue && isCurrentCoordinatorDay(canceledAt, new Date()) && (existing || inviteeName || cancelEmail)) {
+        if (queue && isCurrentCoordinatorDay(canceledAt, new Date())) {
+          const { prodEmailFilterLookups } = await import("@/lib/demo-coordinator/email-filter-prod");
+          const lookups = prodEmailFilterLookups();
+          if ((cancelEmail && await lookups.findClientByEmail(cancelEmail)) || await lookups.findClientByName(cancelName)) {
+            return NextResponse.json({ received: true, action: "canceled" });
+          }
           const { lookupGroup } = await import("@/lib/confirmations/worklist");
           const cancelGroupId = existing ? await lookupGroup(existing.id, cancelPhone) : null;
           const item = await upsertRescheduleItem({
             now: canceledAt,
+            inboundAt: payload.cancellation?.created_at || body.created_at ? canceledAt : undefined,
             sourceKey: canonicalSourceKey(
               existing && !existing.supersededAt
                 ? { bookingId: existing.id }
@@ -543,7 +571,7 @@ export async function POST(request: NextRequest) {
             ),
             bookingId: existing && !existing.supersededAt ? existing.id : null,
             demoDate: existing?.demoDate ?? demoDate ?? null,
-            prospectName: existing?.prospectName || inviteeName || "Unknown",
+            prospectName: cancelName,
             prospectEmail: cancelEmail,
             prospectPhone: cancelPhone,
             listingAddress: existing?.listingAddress ?? null,

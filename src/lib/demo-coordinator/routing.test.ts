@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { activeDemo, chooseDemo, demoRelevance, HOUR, type ScheduledDemo } from "./routing";
 import { calendlySlot, decideEmailFilter, type EmailFilterLookups, type IncomingEmail } from "./email-filter";
 import { enrichEmailFromMissive } from "./email-filter-prod";
-import { emailLabelsFor, emailRecord, removableEmailLabels, wantedEmails } from "./email-lifecycle";
+import { emailLabelsFor, emailRecord, removableEmailLabels, retryableEmail, wantedEmails } from "./email-lifecycle";
 import { prepareHistory, textDemo, textReason, textRoute } from "./text-routing";
 
 const now = new Date("2026-12-30T15:00Z");
@@ -263,4 +263,38 @@ test("calendar controls, quoted declines and another guest do not create work", 
   const message = { subject: "Reconfirmed: Test Agent", body: "This event was cancelled.", fromEmail: "notifications@calendly.com" };
   assert.equal((await decide(message, { findBookedProspects: async () => [] })).action, "skip");
   assert.equal((await decide(message, { findClientByEmail: async e => e === demo.email ? { name: demo.name, email: e, reason: "paid" } : null })).action, "exclude_client");
+});
+
+test("the current question distinguishes attendance problems from routine confirmations", () => {
+  for (const channel of ["email", "group", "direct"] as const) {
+    const read = (text: string, previous?: string) => demoRelevance({ demo, channel, now, previous, text });
+    assert.equal(read("No", "Can you still make it?"), "request");
+    assert.equal(read("Yes", "Can you still make it?"), "reply");
+    assert.equal(read("Sure", "Would you like to move our appointment?"), "request");
+    assert.notEqual(read("Yes", "Should we reschedule? Did you get the link?"), "request");
+    assert.notEqual(read("Thanks for rescheduling, see you then!"), "request");
+  }
+});
+
+test("an old no-show and shared office number cannot identify a new change by themselves", () => {
+  const prior = { ...demo, status: "no_show", demoDate: new Date(+now - 48 * HOUR) };
+  const read = (text: string) => demoRelevance({ demo: prior, channel: "direct", now, text });
+  assert.equal(read("Can we reschedule?"), "unrelated");
+  assert.equal(read("Can we reschedule our demo?"), "request");
+  assert.equal(chooseDemo([demo, { ...demo, key: "another", name: "Another Agent", email: null }], now), null);
+});
+
+test("a new human subject can contain the whole request, an inherited subject cannot", async () => {
+  const msg = { subject: "Please cancel my demo", body: "", preview: "", fromEmail: demo.email };
+  assert.equal((await decide(msg)).kind, "request");
+  assert.notEqual((await decide({ ...msg, subject: "Re: " + msg.subject, body: "Thanks" })).kind, "request");
+  assert.notEqual((await decide({ ...msg, references: ["earlier"], body: "Thanks" })).kind, "request");
+  assert.notEqual((await decide({ ...msg, subject: "Cancel my subscription" })).kind, "request");
+});
+
+test("short answers may wait for a late booking without inventing scheduling context", async () => {
+  const result = await decide({}, { findBookedProspects: async () => [] });
+  assert.equal(result.action, "skip");
+  assert.equal(retryableEmail(email, result), true);
+  assert.equal(retryableEmail({ ...email, subject: "Hello" }, result), false);
 });

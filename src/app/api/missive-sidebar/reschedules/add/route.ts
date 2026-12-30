@@ -165,7 +165,7 @@ export async function POST(request: NextRequest) {
 
     // Same-Day Reschedules + parent Demos now, if the thread is mapped.
     const labels = sameDayRescheduleLabelIds();
-    if (labels.length) {
+    if (labels.length && !item.rebookedAt) {
       const conversationId =
         body.missiveConversationId ||
         (item.groupId

@@ -13,7 +13,8 @@ import {
 } from "./call-log";
 import { isMissingTableError, upsertRescheduleItem } from "./coordinator-items";
 import { canApplyConfirmStatusPatch } from "./confirm-status";
-import { setConversationLabelsBatch } from "@/lib/missive";
+import { etDateString } from "./et-days";
+import { getSharedLabelIds, setConversationLabelsBatch } from "@/lib/missive";
 import { sameDayRescheduleLabelIds } from "./missive-labels";
 import { isSolomonOwnedDemo, solomonExperimentEnabled } from "./solomon-experiment";
 import { notesWriteAllowed } from "./solomon-link";
@@ -60,12 +61,21 @@ async function syncSameDayLabel(groupId: string | null, add: boolean): Promise<v
       ]);
       return;
     }
-    await setConversationLabelsBatch([
-      {
-        id: conv.missiveConversationId,
-        removeSharedLabels: [sameDay],
-      },
+    // Rebooking one request must not clear a second open request, a
+    // merged thread, or a parent still used by email. Cron resolves merges.
+    const id = conv.missiveConversationId;
+    const [another, merged, labels] = await Promise.all([
+      prisma.demoCoordinatorItem.findFirst({
+        where: { groupId, kind: "reschedule", listDateEt: etDateString(new Date()), rebookedAt: null },
+        select: { id: true },
+      }),
+      prisma.missiveConversation.count({ where: { missiveConversationId: id } }),
+      getSharedLabelIds(id),
     ]);
+    if (another || merged > 1 || !labels) return;
+    const email = process.env.MISSIVE_LABEL_MIA_DEMO_EMAIL_ID;
+    const remove = email && !labels.includes(email) ? sameDayRescheduleLabelIds() : [sameDay];
+    await setConversationLabelsBatch([{ id, removeSharedLabels: remove }]);
   } catch (err) {
     console.error("same-day label sync failed:", err instanceof Error ? err.message : "error");
   }
@@ -145,7 +155,7 @@ export async function applyCoordinatorItemPatch(
         (action.outcome === "reschedule" || action.outcome === "cancelled") &&
         updated.kind === "confirm"
       ) {
-        await upsertRescheduleItem({
+        const request = await upsertRescheduleItem({
           sourceKey: updated.sourceKey,
           bookingId: updated.bookingId,
           demoDate: updated.demoDate,
@@ -161,7 +171,7 @@ export async function applyCoordinatorItemPatch(
           source: "manual",
           addedBy: "sidebar",
         });
-        await syncSameDayLabel(updated.groupId, true);
+        if (!request.rebookedAt) await syncSameDayLabel(request.groupId, true);
       }
       return { ok: true, item: serializeCoordinatorItem(updated) };
     }
@@ -201,7 +211,7 @@ export async function applyCoordinatorItemPatch(
     }
     if (Object.keys(data).length === 0) return { ok: false, status: 400, error: "no_fields" };
     const updated = await prisma.demoCoordinatorItem.update({ where: { id }, data });
-    if (body.rebooked !== undefined && updated.kind === "reschedule") {
+    if (body.rebooked !== undefined && updated.kind === "reschedule" && updated.listDateEt === etDateString(new Date())) {
       await syncSameDayLabel(updated.groupId, !body.rebooked);
     }
     return { ok: true, item: serializeCoordinatorItem(updated) };

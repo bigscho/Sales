@@ -45,7 +45,7 @@ const CACHE_TTL_MS = 60_000;
 const INVITEE_CONCURRENCY = 5;
 
 export interface LiveDemoDisplay {
-  verifiedDemo?: boolean;
+  verifiedDemoAt?: string;
   sourceKey: string;
   bookingId: string | null;
   calendlyEventUuid: string | null;
@@ -471,7 +471,9 @@ async function buildDisplayItems(ymd: string): Promise<{ items: LiveDemoDisplay[
       !!live?.demo && ["cancelled", "rescheduled"].includes(live.demo.status);
 
     items.push({
-      verifiedDemo: !!live || verifiedCalendly.has(m.calendlyEventUuid || "") || verifiedGcal.has(m.gcalEventId || ""),
+      // Timestamp the provider read, not a later read from the stale cache.
+      verifiedDemoAt: live || (!superseded && (verifiedCalendly.has(m.calendlyEventUuid || "") ||
+        verifiedGcal.has(m.gcalEventId || ""))) ? new Date().toISOString() : undefined,
       sourceKey: canonicalSourceKey({
         bookingId: live?.id ?? null,
         calendlyEventUuid: m.calendlyEventUuid,

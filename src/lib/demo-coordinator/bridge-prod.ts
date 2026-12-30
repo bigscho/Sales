@@ -9,7 +9,6 @@ import { prisma } from "@/lib/db";
 import {
   missiveEnabled,
   postCustomChannelMessage,
-  setConversationLabelsBatch,
 } from "@/lib/missive";
 import {
   processSendblueForMissive,
@@ -17,10 +16,10 @@ import {
   type BridgeResult,
   type SendbluePayloadLike,
 } from "./sendblue-bridge";
-import { recordInboundOptOut } from "@/lib/confirmations/opt-out";
+import { inboundOptOutIdentity, saveOptOut } from "@/lib/confirmations/opt-out";
 import { scheduledDemos } from "./routing-prod";
 import { activeDemo, type ScheduledDemo } from "./routing";
-import { prepareHistory, textDemo, textRoute, type DirectRoute } from "./text-routing";
+import { prepareHistory, previousTeamText, textDemo, textRoute, type DirectRoute } from "./text-routing";
 import { prodEmailFilterLookups } from "./email-filter-prod";
 import { isDemoClient } from "./email-filter";
 import { normalizePhone10 } from "./keys";
@@ -39,13 +38,11 @@ import {
 } from "./thread-title";
 import { updateConversationSubjects } from "@/lib/missive";
 import { groupLookupPhones } from "./group-booking";
-import { sameDayRescheduleLabelIds } from "./missive-labels";
 
 const HOOK_BUDGET_MS = 5000;
 
-function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, DirectRoute>()): BridgeDeps {
+function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, DirectRoute>(), now = new Date()): BridgeDeps {
   // One candidate snapshot per webhook or catch-up batch.
-  const now = new Date();
   let snapshot: Promise<ScheduledDemo[]> | undefined;
   const linked = new Map<string, ScheduledDemo>();
   const lookups = prodEmailFilterLookups();
@@ -73,15 +70,11 @@ function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, Direc
       return true;
     },
     async route(groupId, message) {
-      const at = message.date_sent ? Date.parse(message.date_sent) : +now;
-      // A bare answer to an outbound promotion needs the same context on
-      // the live path and the catch-up path. History is already loaded on cron.
+      // Scope live lookups to the conversation. A busy unrelated campaign
+      // can push a scheduling question off the first page of account history.
       const messages = !history.length && !message.is_outbound && String(message.content || "").length < 80
-        ? await listMessages(100).catch(() => []) : history;
-      const previous = messages.filter(m => m.group_id === groupId && m.is_outbound && m.date_sent &&
-        Date.parse(m.date_sent) < at && at - Date.parse(m.date_sent) < 7 * 86400000)
-        .sort((a, b) => Date.parse(b.date_sent!) - Date.parse(a.date_sent!))[0];
-      return textRoute(linked.get(groupId)!, message, now, String(previous?.content || ""));
+        ? await listMessages(100, groupId).catch(() => []) : history;
+      return textRoute(linked.get(groupId)!, message, now, previousTeamText(messages, message, now));
     },
     db: {
       async findOutboundByHandle(handle) {
@@ -181,10 +174,10 @@ function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, Direc
       };
     },
     post: (opts) => postCustomChannelMessage(opts),
-    async onRescheduleIntent(intent, groupId, conversationId) {
+    async onRescheduleIntent(_intent, groupId, _conversationId, inboundAt) {
       const demo = linked.get(groupId)!;
       const item = await upsertRescheduleItem({
-        now,
+        now, inboundAt,
         sourceKey: demo.key,
         bookingId: demo.key.startsWith("booking:") ? demo.key.slice(8) : null,
         demoDate: demo.demoDate,
@@ -196,10 +189,7 @@ function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, Direc
         source: "text",
         addedBy: "sendblue_inbound",
       });
-      const labels = sameDayRescheduleLabelIds();
-      if (!item.rebookedAt && conversationId && labels.length) {
-        await setConversationLabelsBatch([{ id: conversationId, addSharedLabels: labels }]);
-      }
+      return !item.rebookedAt;
     },
   };
 }
@@ -237,14 +227,29 @@ export async function runBridgeCatchup(now = new Date()): Promise<CatchupResult 
   try {
     const cfg = internalGroupConfigFromEnv();
     if (cfg.error) return null; // cannot tell coaching chats apart; fail closed
-    const { history, direct } = prepareHistory(await listMessages(window.maxMessages) as CatchupMessage[]);
+    const { history, direct } = prepareHistory(await listMessages(window.maxMessages));
     for (const message of history) {
-      const dm = direct.get(message.group_id!);
-      if (!dm || message.is_outbound || !message.date_sent || new Date(message.date_sent) < window.since) continue;
-      await recordInboundOptOut({
-        fromNumber: dm.phone, groupId: message.group_id, optedOut: message.opted_out,
+      // STOP applies even when the live webhook was missed, the text is
+      // too recent to mirror, or the conversation has no active demo.
+      if (message.is_outbound || !message.date_sent || !(Date.parse(message.date_sent) >= +window.since)) continue;
+      const groupId = message.group_id!;
+      const dm = direct.get(groupId);
+      const optOut = inboundOptOutIdentity({
+        fromNumber: dm?.phone ?? String(message.from_number || message.number || ""),
+        groupId, optedOut: message.opted_out === true,
         content: typeof message.content === "string" ? message.content : null,
       });
+      if (!optOut) continue;
+      if (!dm) {
+        const known = await prisma.sendblueGroup.findUnique({ where: { groupId }, select: { internal: true } });
+        const internal = classifyInboundGroup({
+          groupId, groups: cfg.groups, lineNumber: SENDBLUE_LINE,
+          participants: message.participants ?? [], participantsExplicit: Array.isArray(message.participants),
+          alreadyInternal: known?.internal === true,
+        });
+        if (internal.internal) continue;
+      }
+      await saveOptOut(optOut);
     }
     return await catchUpMissedTexts(
       {
@@ -289,7 +294,7 @@ export async function runBridgeCatchup(now = new Date()): Promise<CatchupResult 
           }
           return false;
         },
-        bridge: prodDeps(history, direct),
+        bridge: prodDeps(history, direct, now),
       },
       { since: window.since }
     );
