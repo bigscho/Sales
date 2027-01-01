@@ -3,9 +3,10 @@
 // Kill switch: every bridge call no-ops unless missiveEnabled() — which
 // requires MISSIVE_BRIDGE_ENABLED === "true" AND a token AND a channel id.
 //
-// Rate limits (Missive): 5 concurrent, 300/min, 900/15min. On 429/5xx we retry
-// up to 2 times honoring Retry-After, inside a 3-second total budget so webhook
-// handlers stay fast.
+// Rate limits (Missive): 5 concurrent, 300/min, 900/15min. Webhook posts retry
+// inside a 3-second budget so handlers stay fast. Label updates run on the
+// 10-minute refresh, so they wait the full Retry-After (header or JSON body),
+// back off, and send one batch at a time.
 //
 // CRITICAL quirk: POST /v1/messages can return HTTP 201 with an EMPTY body.
 // 200/201 are success; the body is read as text and parsed only when non-empty.
@@ -41,10 +42,64 @@ function headers(env: EnvLike): Record<string, string> {
   };
 }
 
-function retryDelayMs(res: { headers: { get(n: string): string | null } }, attempt: number): number {
+interface RetryPolicy {
+  budgetMs: number;
+  maxRetries: number;
+  /** Label refresh can wait out Missive's Retry-After. Webhook posts cannot. */
+  honorFullRetryAfter: boolean;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const WEBHOOK_RETRY: RetryPolicy = {
+  budgetMs: RETRY_BUDGET_MS,
+  maxRetries: MAX_RETRIES,
+  honorFullRetryAfter: false,
+};
+
+/** Cron label sync: wait out 429s instead of marking the refresh partial. */
+export const LABEL_RETRY: RetryPolicy = {
+  budgetMs: 120_000,
+  maxRetries: 6,
+  honorFullRetryAfter: true,
+};
+
+const LABEL_BATCH_GAP_MS = 250;
+const LABEL_RETRY_AFTER_CAP_MS = 60_000;
+
+function headerRetryAfterMs(res: { headers: { get(n: string): string | null } }): number | null {
   const ra = Number(res.headers.get("retry-after"));
-  if (Number.isFinite(ra) && ra > 0) return Math.min(ra * 1000, RETRY_BUDGET_MS);
-  return 300 * (attempt + 1);
+  if (Number.isFinite(ra) && ra > 0) return ra * 1000;
+  return null;
+}
+
+async function retryAfterMs(res: Response): Promise<number | null> {
+  const header = headerRetryAfterMs(res);
+  if (header != null) return header;
+  try {
+    const data = (await res.clone().json()) as {
+      retry_after?: unknown;
+      error?: { params?: { retry_after?: unknown } };
+    };
+    const ra = Number(data?.error?.params?.retry_after ?? data?.retry_after);
+    if (Number.isFinite(ra) && ra > 0) return ra * 1000;
+  } catch {
+    // Body is optional. Fall through to exponential backoff.
+  }
+  return null;
+}
+
+function retryDelayMs(
+  retryAfter: number | null,
+  attempt: number,
+  policy: RetryPolicy
+): number {
+  const backoff = policy.honorFullRetryAfter ? 500 * 2 ** attempt : 300 * (attempt + 1);
+  if (retryAfter != null && retryAfter > 0) {
+    if (!policy.honorFullRetryAfter) return Math.min(retryAfter, policy.budgetMs);
+    // Wait the full Retry-After, and at least the backoff for this attempt.
+    return Math.min(Math.max(retryAfter, backoff), LABEL_RETRY_AFTER_CAP_MS);
+  }
+  return backoff;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -54,11 +109,13 @@ async function missiveFetch(
   path: string,
   init: RequestInit,
   env: EnvLike = process.env,
-  fetchImpl: FetchLike = fetch
+  fetchImpl: FetchLike = fetch,
+  policy: RetryPolicy = WEBHOOK_RETRY
 ): Promise<Response> {
   const started = Date.now();
+  const pause = policy.sleep ?? sleep;
   let lastErr: unknown = null;
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+  for (let attempt = 0; attempt <= policy.maxRetries; attempt++) {
     try {
       const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
       const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
@@ -69,16 +126,24 @@ async function missiveFetch(
       });
       if (res.status !== 429 && res.status < 500) return res;
       lastErr = new Error(`missive_http_${res.status}`);
-      const delay = retryDelayMs(res, attempt);
-      if (attempt === MAX_RETRIES || Date.now() + delay - started > RETRY_BUDGET_MS) return res;
-      await sleep(delay);
+      const delay = retryDelayMs(await retryAfterMs(res), attempt, policy);
+      if (attempt === policy.maxRetries || Date.now() + delay - started > policy.budgetMs) return res;
+      await pause(delay);
     } catch (err) {
       lastErr = err;
-      if (attempt === MAX_RETRIES || Date.now() - started > RETRY_BUDGET_MS) throw err;
-      await sleep(200 * (attempt + 1));
+      if (attempt === policy.maxRetries || Date.now() - started > policy.budgetMs) throw err;
+      await pause(policy.honorFullRetryAfter ? 500 * 2 ** attempt : 200 * (attempt + 1));
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error("missive_fetch_failed");
+}
+
+let labelQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueLabelWork<T>(work: () => Promise<T>): Promise<T> {
+  const run = labelQueue.then(work, work);
+  labelQueue = run.then(() => undefined, () => undefined);
+  return run;
 }
 
 export interface PostMessageOptions {
@@ -575,15 +640,34 @@ function combineLabels(updates: LabelUpdate[]): LabelUpdate[] {
   }));
 }
 
+export interface LabelBatchOptions {
+  sleep?: (ms: number) => Promise<void>;
+  gapMs?: number;
+}
+
 /** Batch label updates — PATCH /v1/conversations/:id1,:id2 in batches of 25. */
 export async function setConversationLabelsBatch(
   updates: LabelUpdate[],
   env: EnvLike = process.env,
-  fetchImpl: FetchLike = fetch
+  fetchImpl: FetchLike = fetch,
+  opts: LabelBatchOptions = {}
+): Promise<LabelUpdateResult[]> {
+  return enqueueLabelWork(() => patchLabelBatches(updates, env, fetchImpl, opts));
+}
+
+async function patchLabelBatches(
+  updates: LabelUpdate[],
+  env: EnvLike,
+  fetchImpl: FetchLike,
+  opts: LabelBatchOptions
 ): Promise<LabelUpdateResult[]> {
   const results: LabelUpdateResult[] = [];
   const unique = combineLabels(updates);
+  const pause = opts.sleep ?? sleep;
+  const gapMs = opts.gapMs ?? LABEL_BATCH_GAP_MS;
+  const policy: RetryPolicy = { ...LABEL_RETRY, sleep: opts.sleep };
   for (let i = 0; i < unique.length; i += 25) {
+    if (i > 0 && gapMs > 0) await pause(gapMs);
     const batch = unique.slice(i, i + 25);
     const ids = batch.map((u) => encodeURIComponent(u.id)).join(",");
     const body = {
@@ -599,7 +683,8 @@ export async function setConversationLabelsBatch(
         `/conversations/${ids}`,
         { method: "PATCH", body: JSON.stringify(body) },
         env,
-        fetchImpl
+        fetchImpl,
+        policy
       );
       const data = res.ok
         ? ((await res.json().catch(() => null)) as { conversations?: { id?: string }[] } | null)

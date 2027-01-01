@@ -22,6 +22,23 @@ import {
 import { miaInboxLabelId, sameDayRescheduleLabelIds, uniqueLabelIds } from "./missive-labels";
 import type { TextRoute } from "./text-routing";
 
+/** Safe conversation ref for logs. Never a phone number or message body. */
+export function bridgeGroupRef(groupId: string | null | undefined): string {
+  if (!groupId) return "none";
+  if (/^sb_group_[0-9a-f-]{8,}$/i.test(groupId)) return groupId;
+  if (/^dm:[0-9a-f]{8,}$/i.test(groupId)) return groupId;
+  return "other";
+}
+
+export function logBridgeSkip(groupId: string | null | undefined, reason: string) {
+  console.info("missive bridge skip", { group: bridgeGroupRef(groupId), reason });
+}
+
+function skip(groupId: string | null | undefined, action: BridgeResult["action"], reason: string = action): BridgeResult {
+  logBridgeSkip(groupId, reason);
+  return { action };
+}
+
 /** Echo race window: SendBlue may echo our own send before the Missive webhook
  * stored the returned handle. Same group + same contentHash within this window
  * is our own message bouncing back. */
@@ -125,42 +142,42 @@ export async function processSendblueForMissive(
   ctx: { internal: boolean },
   deps: BridgeDeps
 ): Promise<BridgeResult> {
-  if (!deps.enabled()) return { action: "disabled" };
+  if (!deps.enabled()) return skip(body.group_id, "disabled");
   const groupId = body.group_id;
-  if (!groupId) return { action: "no_group" };
+  if (!groupId) return skip(null, "no_group");
 
   // Size guard on the parsed payload (the route owns raw parsing and must not change).
   try {
-    if (JSON.stringify(body).length > WEBHOOK_BODY_CAP) return { action: "too_large" };
+    if (JSON.stringify(body).length > WEBHOOK_BODY_CAP) return skip(groupId, "too_large");
   } catch {
-    return { action: "too_large" };
+    return skip(groupId, "too_large");
   }
 
   // A brand-new coaching group must never be forwarded on its first message:
   // ctx.internal is the classification computed in THIS request, not a stale row.
-  if (ctx.internal) return { action: "internal_skipped" };
+  if (ctx.internal) return skip(groupId, "internal_skipped");
 
   // Existing-client and other non-demo chats stay out of Missive.
-  if (!(await deps.isDemoLinked(groupId))) return { action: "not_demo_skipped" };
+  if (!(await deps.isDemoLinked(groupId))) return skip(groupId, "not_demo_skipped", "not_demo_linked");
 
   const content = coerceContent(body.content, INBOUND_CONTENT_CAP);
   const mediaUrl = typeof body.media_url === "string" ? body.media_url : null;
-  if (!content.trim() && !mediaUrl) return { action: "empty_skipped" };
+  if (!content.trim() && !mediaUrl) return skip(groupId, "empty_skipped");
 
   // Promo copy and promo alerts stay out, on the live and catch-up paths alike.
-  if (isPromoText(content)) return { action: "promo_skipped" };
+  if (isPromoText(content)) return skip(groupId, "promo_skipped");
 
   const isOutbound = body.is_outbound === true;
   const isReaction = body.is_reaction === true;
 
   // A failed outbound must not show in Missive as delivered.
-  if (isOutbound && body.status === "ERROR") return { action: "outbound_error_skipped" };
+  if (isOutbound && body.status === "ERROR") return skip(groupId, "outbound_error_skipped");
 
   // Echo loop guard — our own Missive-initiated send bouncing back from SendBlue.
   if (isOutbound) {
     if (body.message_handle) {
       const byHandle = await deps.db.findOutboundByHandle(body.message_handle);
-      if (byHandle) return { action: "echo_skipped" };
+      if (byHandle) return skip(groupId, "echo_skipped");
     }
     if (content.trim()) {
       const hash = contentHash(content);
@@ -170,13 +187,13 @@ export async function processSendblueForMissive(
         if (body.message_handle && !byContent.sendblueMessageHandle) {
           await deps.db.backfillOutboundHandle(byContent.id, body.message_handle);
         }
-        return { action: "echo_skipped" };
+        return skip(groupId, "echo_skipped");
       }
     }
   }
 
   const decision = await deps.route(groupId, body);
-  if (!decision) return { action: "not_demo_skipped" };
+  if (!decision) return skip(groupId, "not_demo_skipped", "route_skipped");
   const now = deps.now();
   const sent = body.date_sent ? new Date(body.date_sent) : now;
   // History may fill a day roster, but only today's requests can create work.
@@ -195,7 +212,7 @@ export async function processSendblueForMissive(
     });
   const direction = isOutbound ? "outbound" : "inbound";
   const claim = await deps.db.claimForwarded(handle, groupId, direction);
-  if (claim === "duplicate") return { action: "duplicate" };
+  if (claim === "duplicate") return skip(groupId, "duplicate");
 
   let conversationId: string | null;
   let posted: PostMessageResult;

@@ -38,6 +38,7 @@ import {
 } from "./thread-title";
 import { updateConversationSubjects } from "@/lib/missive";
 import { groupLookupPhones } from "./group-booking";
+import { logBridgeSkip } from "./sendblue-bridge";
 
 const HOOK_BUDGET_MS = 5000;
 
@@ -55,13 +56,32 @@ function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, Direc
     now: () => now,
     async isDemoLinked(groupId) {
       const dm = direct.get(groupId);
-      if (!dm && groupId.startsWith("dm:")) return false;
+      if (!dm && groupId.startsWith("dm:")) {
+        logBridgeSkip(groupId, "direct_unverified");
+        return false;
+      }
       const group = dm ? null : await prisma.sendblueGroup.findUnique({ where: { groupId } });
-      if (!dm && (!group || group.internal)) return false;
+      if (!dm && !group) {
+        logBridgeSkip(groupId, "unknown_group");
+        return false;
+      }
+      if (!dm && group?.internal) {
+        logBridgeSkip(groupId, "internal_group");
+        return false;
+      }
       const phones = dm ? [normalizePhone10(dm.phone)!] : groupLookupPhones(group!);
       snapshot ??= scheduledDemos(now);
       const demo = textDemo(await snapshot, groupId, group?.bookingId ?? null, phones, now);
-      if (!demo || await isDemoClient(demo, lookups)) return false;
+      if (!demo) {
+        logBridgeSkip(groupId, "no_demo");
+        return false;
+      }
+      const client = await isDemoClient(demo, lookups);
+      if (client) {
+        // Existing-client exclusion stays in place. Log the reason only.
+        logBridgeSkip(groupId, client.reason || "existing_client");
+        return false;
+      }
       const open = !demo.openRequest && await prisma.demoCoordinatorItem.findFirst({
         where: { kind: "reschedule", groupId, rebookedAt: null, listDateEt: etDateString(now) },
         select: { id: true },
@@ -201,7 +221,10 @@ export async function runSendblueBridgeHook(
   body: SendbluePayloadLike,
   internal: boolean
 ): Promise<BridgeResult | { action: "hook_error" | "hook_timeout" }> {
-  if (!missiveEnabled()) return { action: "disabled" };
+  if (!missiveEnabled()) {
+    logBridgeSkip(body.group_id, "disabled");
+    return { action: "disabled" };
+  }
   try {
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<{ action: "hook_timeout" }>((resolve) => {
@@ -212,10 +235,12 @@ export async function runSendblueBridgeHook(
       timeout,
     ]);
     if (timer) clearTimeout(timer);
+    if (result.action === "hook_timeout") logBridgeSkip(body.group_id, "hook_timeout");
     return result;
   } catch (err) {
     // Includes Prisma P2021 while the migration is unapplied — webhook unaffected.
     console.error("sendblue bridge hook error:", err instanceof Error ? err.message : "error");
+    logBridgeSkip(body.group_id, "hook_error");
     return { action: "hook_error" };
   }
 }
@@ -223,10 +248,17 @@ export async function runSendblueBridgeHook(
 /** Cron entry: forward inbound texts the webhook missed. Never throws. */
 export async function runBridgeCatchup(now = new Date()): Promise<CatchupResult | null> {
   const window = catchupSince(now);
-  if (!window || !missiveEnabled()) return null;
+  if (!window || !missiveEnabled()) {
+    console.info("missive bridge catch-up skipped", { reason: !window ? "catchup_off" : "disabled" });
+    return null;
+  }
   try {
     const cfg = internalGroupConfigFromEnv();
-    if (cfg.error) return null; // cannot tell coaching chats apart; fail closed
+    if (cfg.error) {
+      // cannot tell coaching chats apart; fail closed
+      console.info("missive bridge catch-up skipped", { reason: "internal_config" });
+      return null;
+    }
     const { history, direct } = prepareHistory(await listMessages(window.maxMessages));
     for (const message of history) {
       // STOP applies even when the live webhook was missed, the text is
@@ -251,7 +283,7 @@ export async function runBridgeCatchup(now = new Date()): Promise<CatchupResult 
       }
       await saveOptOut(optOut);
     }
-    return await catchUpMissedTexts(
+    const catchup = await catchUpMissedTexts(
       {
         now: () => now,
         listMessages: async () => history,
@@ -298,6 +330,13 @@ export async function runBridgeCatchup(now = new Date()): Promise<CatchupResult 
       },
       { since: window.since }
     );
+    console.info("missive bridge catch-up", {
+      forwarded: catchup.forwarded,
+      skipped: catchup.skipped,
+      failed: catchup.failed,
+      deferred: catchup.deferred,
+    });
+    return catchup;
   } catch (err) {
     console.error("sendblue bridge catch-up error:", err instanceof Error ? err.message : "error");
     return null;
