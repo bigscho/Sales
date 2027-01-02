@@ -89,6 +89,10 @@ function prodDeps(history: CatchupMessage[] = [], direct = new Map<string, Direc
       linked.set(groupId, open ? { ...demo, openRequest: true } : demo);
       return true;
     },
+    async isUpcomingDemo(groupId) {
+      const demo = linked.get(groupId);
+      return !!demo && activeDemo(demo, now);
+    },
     async route(groupId, message) {
       // Scope live lookups to the conversation. A busy unrelated campaign
       // can push a scheduling question off the first page of account history.

@@ -90,6 +90,7 @@ test("SendBlue bridge and catch-up skip promo texts", async () => {
     now: () => now,
     route: async (_id, message) => message.is_outbound ? "context" : "reply",
     isDemoLinked: async () => true,
+    isUpcomingDemo: async () => true,
     db: {
       findOutboundByHandle: async () => null,
       findRecentOutboundByContent: async () => null,

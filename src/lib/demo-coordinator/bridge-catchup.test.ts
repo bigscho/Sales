@@ -16,6 +16,7 @@ test("catch-up forwards oldest first, once, and only queues today's reschedules"
     now: () => NOW,
     route: async (_id, message) => message.is_outbound ? "context" : "request",
     isDemoLinked: async () => true,
+    isUpcomingDemo: async () => true,
     db: {
       findOutboundByHandle: async () => null,
       findRecentOutboundByContent: async () => null,
@@ -47,6 +48,56 @@ test("catch-up forwards oldest first, once, and only queues today's reschedules"
   assert.deepEqual(posted, ["old", "new"]);
   assert.deepEqual(intents, ["g2"]);
   assert.equal((await catchUpMissedTexts(deps, { since })).forwarded, 0);
+});
+
+test("catch-up forwards ordinary upcoming-demo chat once and still skips promo, internal, and unlinked texts", async () => {
+  const claimed = new Set<string>();
+  const posted: string[] = [];
+  const intents: string[] = [];
+  const bridge: BridgeDeps = {
+    enabled: () => true,
+    now: () => NOW,
+    route: async () => null,
+    isDemoLinked: async (id) => id === "demo",
+    isUpcomingDemo: async (id) => id === "demo",
+    db: {
+      findOutboundByHandle: async () => null,
+      findRecentOutboundByContent: async () => null,
+      backfillOutboundHandle: async () => {},
+      claimForwarded: async (h) => (claimed.has(h) ? "duplicate" : (claimed.add(h), "claimed")),
+      releaseForwarded: async (h) => void claimed.delete(h),
+      upsertConversation: async () => ({ missiveConversationId: "c1" }),
+      saveConversationId: async () => {},
+    },
+    threadMeta: async () => ({ fromName: "Pat", subject: "Pat", labelIds: [] }),
+    post: async (o) => (posted.push(o.externalId), { ok: true, status: 201, conversationId: "c1" }),
+    onRescheduleIntent: async (_i, g) => void intents.push(g),
+  };
+  const promo = "Hey Jane, Matthew with Grassfed here. We're doing a New Year's special for a select group of Grassfed agents.";
+  const msg = (h: string, g: string, content: string) => ({
+    message_handle: h, group_id: g, date_sent: "2026-12-29T15:00:00Z", content,
+  });
+  const deps: CatchupDeps = {
+    now: () => NOW,
+    listMessages: async () => [
+      msg("chat", "demo", "Thanks, see you then"),
+      msg("promo", "demo", promo),
+      msg("team", "team", "Thanks, see you then"),
+      msg("other", "other", "Thanks, see you then"),
+    ],
+    alreadyForwarded: async () => new Set(claimed),
+    ensureGroup: async (m) => m.group_id === "team",
+    bridge,
+  };
+  const since = new Date("2026-12-28T00:00:00Z");
+  const first = await catchUpMissedTexts(deps, { since });
+  assert.equal(first.forwarded, 1);
+  assert.equal(first.skipped, 3);
+  assert.deepEqual(posted, ["chat"]);
+  assert.deepEqual(intents, []);
+  const second = await catchUpMissedTexts(deps, { since });
+  assert.equal(second.forwarded, 0);
+  assert.deepEqual(posted, ["chat"]);
 });
 
 test("catch-up is off by default", () => {

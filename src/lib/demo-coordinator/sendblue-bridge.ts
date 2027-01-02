@@ -90,6 +90,8 @@ export interface BridgeDeps {
   };
   /** True when the group is tied to a demo booking or coordinator item. */
   isDemoLinked(groupId: string): Promise<boolean>;
+  /** True when that linked demo is still pending and not more than 2 hours past. */
+  isUpcomingDemo(groupId: string): Promise<boolean>;
   route(groupId: string, message: SendbluePayloadLike): Promise<TextRoute | null>;
   /** Prospect display name + subject + day labels for a (possibly new) thread. */
   threadMeta(groupId: string): Promise<{
@@ -193,11 +195,16 @@ export async function processSendblueForMissive(
   }
 
   const decision = await deps.route(groupId, body);
-  if (!decision) return skip(groupId, "not_demo_skipped", "route_skipped");
+  // A linked non-client upcoming demo keeps ordinary inbound chat in Missive.
+  // Route stays null-safe: only a real request/reply can open the reschedule queue.
+  const ordinaryInbound = !decision && !isOutbound && !isReaction && await deps.isUpcomingDemo(groupId);
+  if (!decision && !ordinaryInbound) return skip(groupId, "not_demo_skipped", "route_skipped");
   const now = deps.now();
   const sent = body.date_sent ? new Date(body.date_sent) : now;
   // History may fill a day roster, but only today's requests can create work.
-  const route = isOutbound || isReaction || !isCurrentCoordinatorDay(sent, now) ? "context" : decision;
+  const route = ordinaryInbound || isOutbound || isReaction || !isCurrentCoordinatorDay(sent, now)
+    ? "context"
+    : decision!;
 
   // Atomic per-message dedupe (webhook retries, double deliveries).
   const fromNumber = body.from_number ?? body.number;
