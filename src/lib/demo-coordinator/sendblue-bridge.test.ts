@@ -30,6 +30,7 @@ interface Harness {
   postResult: { ok: boolean; status: number; conversationId: string | null };
   enabled: boolean;
   demoLinked: boolean;
+  upcomingDemo: boolean;
   conversationId: string | null;
 }
 
@@ -44,6 +45,7 @@ function harness(over: Partial<Pick<Harness, "enabled" | "conversationId">> = {}
     postResult: { ok: true, status: 201, conversationId: null },
     enabled: over.enabled ?? true,
     demoLinked: true,
+    upcomingDemo: true,
     conversationId: over.conversationId ?? null,
     deps: null as unknown as BridgeDeps,
   };
@@ -52,6 +54,7 @@ function harness(over: Partial<Pick<Harness, "enabled" | "conversationId">> = {}
     now: () => NOW,
     route: async (_id, message) => message.is_outbound ? "context" : detectRescheduleIntent(String(message.content)) ? "request" : "reply",
     isDemoLinked: async () => h.demoLinked,
+    isUpcomingDemo: async () => h.upcomingDemo,
     db: {
       async findOutboundByHandle(handle) {
         return h.outboundByHandle.get(handle) ?? null;
@@ -149,6 +152,7 @@ test("dropped texts log a group ref and reason, never the body or a phone", asyn
     assert.equal(joined.includes("+14155550199"), false);
 
     h.demoLinked = true;
+    h.upcomingDemo = false;
     h.deps.route = async () => null;
     lines.length = 0;
     const routed = await processSendblueForMissive(
@@ -311,6 +315,55 @@ test("failed Missive POST releases the handle so a retry succeeds", async () => 
   h.postResult = { ok: true, status: 201, conversationId: null };
   const r2 = await processSendblueForMissive(inbound(), { internal: false }, h.deps);
   assert.equal(r2.action, "forwarded");
+});
+
+test("ordinary inbound chat on an upcoming non-client demo forwards as context", async () => {
+  const h = harness({ conversationId: "conv-chat" });
+  const routes: string[] = [];
+  h.deps.route = async () => null;
+  h.deps.db.upsertConversation = async (_id, route) => {
+    routes.push(route);
+    return { missiveConversationId: h.conversationId };
+  };
+  const r = await processSendblueForMissive(
+    inbound({ content: "Thanks, see you then" }),
+    { internal: false },
+    h.deps
+  );
+  assert.equal(r.action, "forwarded");
+  assert.equal(r.intent, null);
+  assert.deepEqual(routes, ["context"]);
+  assert.equal(h.intents.length, 0);
+  assert.equal(h.posts.length, 1);
+  assert.equal(h.posts[0].addSharedLabels?.includes("requests") ?? false, false);
+});
+
+test("a classified reschedule still opens the queue after ordinary chat is kept", async () => {
+  const h = harness({ conversationId: "conv-req" });
+  h.deps.route = async () => "request";
+  const r = await processSendblueForMissive(
+    inbound({ content: "can we reschedule to Friday?" }),
+    { internal: false },
+    h.deps
+  );
+  assert.equal(r.action, "forwarded");
+  assert.equal(r.intent, "reschedule");
+  assert.equal(h.intents.length, 1);
+});
+
+test("promo, reactions, and outbound stay out when the router returns nothing", async () => {
+  const promo = "Hey Jane, Matthew with Grassfed here. We're doing a New Year's special for a select group of Grassfed agents.";
+  for (const msg of [
+    inbound({ content: promo, message_handle: "promo" }),
+    inbound({ content: "Loved that", is_reaction: true, message_handle: "react" }),
+    inbound({ content: "Thanks", is_outbound: true, message_handle: "out" }),
+  ]) {
+    const h = harness();
+    h.deps.route = async () => null;
+    const r = await processSendblueForMissive(msg, { internal: false }, h.deps);
+    assert.notEqual(r.action, "forwarded");
+    assert.equal(h.posts.length, 0);
+  }
 });
 
 test("inbound reschedule keyword triggers the intent hook", async () => {
