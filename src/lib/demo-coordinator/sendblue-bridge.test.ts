@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  bridgeGroupRef,
   processSendblueForMissive,
   ECHO_WINDOW_MS,
   type BridgeDeps,
@@ -119,6 +120,48 @@ test("kill switch: disabled bridge does nothing", async () => {
   const r = await processSendblueForMissive(inbound(), { internal: false }, h.deps);
   assert.equal(r.action, "disabled");
   assert.equal(h.posts.length, 0);
+});
+
+test("dropped texts log a group ref and reason, never the body or a phone", async () => {
+  const lines: string[] = [];
+  const original = console.info;
+  console.info = (...args: unknown[]) => {
+    lines.push(args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" "));
+  };
+  try {
+    const h = harness();
+    h.demoLinked = false;
+    const secret = "Please call me at 415-555-0199 about the listing";
+    const r = await processSendblueForMissive(
+      inbound({ group_id: "sb_group_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", content: secret, from_number: "+14155550199" }),
+      { internal: false },
+      h.deps
+    );
+    assert.equal(r.action, "not_demo_skipped");
+    assert.equal(bridgeGroupRef("+14155550199"), "other");
+    assert.equal(bridgeGroupRef("dm:abcdef12"), "dm:abcdef12");
+    const joined = lines.join("\n");
+    assert.match(joined, /missive bridge skip/);
+    assert.match(joined, /sb_group_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/);
+    assert.match(joined, /not_demo_linked/);
+    assert.equal(joined.includes(secret), false);
+    assert.equal(joined.includes("415-555-0199"), false);
+    assert.equal(joined.includes("+14155550199"), false);
+
+    h.demoLinked = true;
+    h.deps.route = async () => null;
+    lines.length = 0;
+    const routed = await processSendblueForMissive(
+      inbound({ group_id: "sb_group_aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", content: secret }),
+      { internal: false },
+      h.deps
+    );
+    assert.equal(routed.action, "not_demo_skipped");
+    assert.match(lines.join("\n"), /route_skipped/);
+    assert.equal(lines.join("\n").includes(secret), false);
+  } finally {
+    console.info = original;
+  }
 });
 
 test("non-demo groups are not forwarded even when they are not internal coaching chats", async () => {

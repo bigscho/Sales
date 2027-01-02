@@ -285,6 +285,84 @@ test("reordered and partial PATCH responses cannot swap group destinations", asy
   assert.deepEqual(ambiguous.map(r => r.resultId), [null, null]);
 });
 
+test("label updates wait the full Retry-After, including the JSON retry_after body", async () => {
+  const waits: number[] = [];
+  const pause = async (ms: number) => {
+    waits.push(ms);
+  };
+  const header = fakeFetch([
+    { status: 429, headers: { "retry-after": "3" } },
+    { status: 200, body: JSON.stringify({ conversations: [{ id: "c1" }] }) },
+  ]);
+  const headerResult = await setConversationLabelsBatch(
+    [{ id: "c1", addSharedLabels: ["today"] }],
+    ENV,
+    header.impl,
+    { sleep: pause, gapMs: 0 }
+  );
+  assert.equal(headerResult[0].ok, true);
+  assert.equal(header.calls.length, 2);
+  assert.deepEqual(waits, [3000]);
+
+  waits.length = 0;
+  const body = fakeFetch([
+    {
+      status: 429,
+      body: JSON.stringify({ error: { message: "Too many requests", params: { retry_after: 3 } } }),
+    },
+    { status: 200, body: JSON.stringify({ conversations: [{ id: "c2" }] }) },
+  ]);
+  const bodyResult = await setConversationLabelsBatch(
+    [{ id: "c2", addSharedLabels: ["today"] }],
+    ENV,
+    body.impl,
+    { sleep: pause, gapMs: 0 }
+  );
+  assert.equal(bodyResult[0].ok, true);
+  assert.deepEqual(waits, [3000]);
+});
+
+test("label batches stay serial and pause between batches of 25", async () => {
+  const waits: number[] = [];
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const updates = Array.from({ length: 26 }, (_, i) => ({ id: `c${i}`, addSharedLabels: ["today"] }));
+  const impl = (async (url: string | URL | Request) => {
+    inFlight++;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((r) => setTimeout(r, 5));
+    inFlight--;
+    const ids = String(url).split("/conversations/")[1].split(",").map(decodeURIComponent);
+    return new Response(JSON.stringify({ conversations: ids.map((id) => ({ id })) }), { status: 200 });
+  }) as typeof fetch;
+  const results = await setConversationLabelsBatch(updates, ENV, impl, {
+    sleep: async (ms) => {
+      waits.push(ms);
+    },
+  });
+  assert.equal(results.length, 26);
+  assert.equal(results.every((r) => r.ok), true);
+  assert.equal(maxInFlight, 1);
+  assert.deepEqual(waits, [250]);
+});
+
+test("overlapping label refreshes do not PATCH Missive at the same time", async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const impl = (async () => {
+    inFlight++;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((r) => setTimeout(r, 15));
+    inFlight--;
+    return new Response(JSON.stringify({ conversations: [{ id: "shared" }] }), { status: 200 });
+  }) as typeof fetch;
+  await Promise.all([
+    setConversationLabelsBatch([{ id: "shared", addSharedLabels: ["today"] }], ENV, impl, { gapMs: 0 }),
+    setConversationLabelsBatch([{ id: "shared", removeSharedLabels: ["today"] }], ENV, impl, { gapMs: 0 }),
+  ]);
+  assert.equal(maxInFlight, 1);
+});
+
 test("email cleanup refuses merged, incomplete and inaccessible snapshots", async () => {
   const { impl } = fakeFetch([
     { status: 200, body: JSON.stringify({ conversations: [{ id: "survivor", shared_labels: [{ id: "demos" }] }] }) },

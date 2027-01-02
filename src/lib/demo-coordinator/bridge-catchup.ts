@@ -7,7 +7,7 @@
 // MissiveForwardedMessage.sendblueHandle before posting.
 
 import { etDateString } from "./et-days";
-import { processSendblueForMissive, type BridgeDeps, type SendbluePayloadLike } from "./sendblue-bridge";
+import { logBridgeSkip, processSendblueForMissive, type BridgeDeps, type SendbluePayloadLike } from "./sendblue-bridge";
 
 export interface CatchupMessage extends SendbluePayloadLike {
   message_type?: string | null;
@@ -73,6 +73,7 @@ export async function catchUpMissedTexts(
       linkedByGroup.set(groupId, await deps.bridge.isDemoLinked(groupId));
     }
     if (internal || !linkedByGroup.get(groupId)) {
+      logBridgeSkip(groupId, internal ? "internal_skipped" : "not_demo_linked");
       result.skipped++;
       continue;
     }
